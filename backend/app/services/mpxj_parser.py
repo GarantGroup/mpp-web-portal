@@ -9,6 +9,8 @@ from typing import Dict, Any, List, Optional
 import xml.etree.ElementTree as ET
 from datetime import datetime, date
 
+from backend.app.services.mspdi_master_data import extract_master_data
+
 logger = logging.getLogger(__name__)
 
 # JVM and MPXJ initialization state
@@ -432,6 +434,18 @@ def parse_project_xml(file_bytes: bytes) -> Dict[str, Any]:
         if g and str(g).strip() and str(g).strip() not in tech_guids:
             tech_guids.append(str(g).strip())
 
+    # MSPDI files saved by Microsoft Project (identified by <BuildNumber>) store currency values
+    # in hundredths of the currency unit; portal-generated files store plain currency.
+    cost_scale = 0.01 if find_text(root, f"{prefix}BuildNumber") else 1.0
+    if cost_scale != 1.0:
+        actual_cost = round(actual_cost * cost_scale, 2)
+        cost = round(cost * cost_scale, 2)
+        baseline_cost = round(baseline_cost * cost_scale, 2)
+        baseline_budget = round(baseline_budget * cost_scale, 2)
+        budget_cost = round(budget_cost * cost_scale, 2)
+
+    master_data = extract_master_data(root, cost_scale)
+
     return {
         "title": title,
         "task_name": task_0_name or title,
@@ -451,7 +465,35 @@ def parse_project_xml(file_bytes: bytes) -> Dict[str, Any]:
         "baseline_budget": baseline_budget,
         "budget_cost": budget_cost,
         "resources": resources_list,
+        **master_data,
     }
+
+
+def _mpxj_to_mspdi_root(project_file) -> Optional[ET.Element]:
+    """
+    Serializes an MPXJ ProjectFile to MSPDI via MPXJ's own writer so that the extended master data
+    (rate tables, calendars, custom fields, tasks) is read by the same code path as XML uploads.
+    """
+    import jpype
+    import tempfile
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".xml", delete=False) as tmp:
+            tmp_path = tmp.name
+        writer = jpype.JClass("org.mpxj.mspdi.MSPDIWriter")()
+        writer.write(project_file, tmp_path)
+        with open(tmp_path, "rb") as fh:
+            return _safe_parse_xml_bytes(fh.read())
+    except Exception as e:
+        logger.warning("MPXJ to MSPDI conversion for master data failed: %s", e)
+        return None
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
 
 
 def parse_with_mpxj(file_bytes: bytes, filename: str) -> Dict[str, Any]:
@@ -665,6 +707,16 @@ def parse_with_mpxj(file_bytes: bytes, filename: str) -> Dict[str, Any]:
                 "is_budget": is_budget,
             })
 
+        # Extended master data (rate tables, calendars, custom fields, tasks, budget work);
+        # MPXJ writes MSPDI with currency in hundredths of the unit.
+        master_data: Dict[str, Any] = {}
+        mspdi_root = _mpxj_to_mspdi_root(project_file)
+        if mspdi_root is not None:
+            try:
+                master_data = extract_master_data(mspdi_root, 0.01)
+            except Exception as e:
+                logger.warning("Extended master data extraction failed: %s", e)
+
         return {
             "title": title,
             "task_name": task_0_name or title,
@@ -684,6 +736,7 @@ def parse_with_mpxj(file_bytes: bytes, filename: str) -> Dict[str, Any]:
             "baseline_budget": baseline_budget,
             "budget_cost": budget_cost,
             "resources": resources_list,
+            **master_data,
         }
     finally:
         if os.path.exists(tmp_path):

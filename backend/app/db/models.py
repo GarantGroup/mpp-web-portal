@@ -222,10 +222,58 @@ class ProjectDB(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
     last_updated_by = Column(String(255), nullable=True)  # User email/name who last updated schedule or project
     last_updated_at = Column(DateTime, nullable=True)     # Timestamp of last update / schedule upload
+    budget_work_hours = Column(Float, nullable=True)      # Task 0 Budget Work (hours) from the schedule, if any
 
     stage_statuses = relationship("ProjectStageStatusDB", back_populates="project", cascade="all, delete-orphan")
     snapshots = relationship("ProjectSnapshotDB", back_populates="project", cascade="all, delete-orphan", order_by="desc(ProjectSnapshotDB.recorded_at), desc(ProjectSnapshotDB.id)")
     team_members = relationship("ProjectTeamResourceDB", back_populates="project", cascade="all, delete-orphan")
+    tasks = relationship("ProjectTaskDB", back_populates="project", cascade="all, delete-orphan", order_by="ProjectTaskDB.task_id")
+
+
+class ProjectTaskDB(Base):
+    """Task row imported from a Microsoft Project schedule (Task 0 project summary is excluded)."""
+    __tablename__ = "project_tasks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    task_uid = Column(Integer, nullable=False)   # MSPDI <UID>
+    task_id = Column(Integer, nullable=True)     # MSPDI <ID> (row position)
+    name = Column(String(500), nullable=False)
+    wbs = Column(String(64), nullable=True)
+    outline_number = Column(String(64), nullable=True)
+    outline_level = Column(Integer, default=1, nullable=False)
+    is_summary = Column(Boolean, default=False, nullable=False)
+    is_milestone = Column(Boolean, default=False, nullable=False)
+    is_manual = Column(Boolean, default=False, nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    start_date = Column(DateTime, nullable=True)
+    finish_date = Column(DateTime, nullable=True)
+    duration_hours = Column(Float, default=0.0, nullable=False)
+    work_hours = Column(Float, default=0.0, nullable=False)
+    percent_complete = Column(Float, default=0.0, nullable=False)
+    percent_work_complete = Column(Float, default=0.0, nullable=False)
+    cost = Column(Float, default=0.0, nullable=False)
+    actual_cost = Column(Float, default=0.0, nullable=False)
+    baseline_cost = Column(Float, default=0.0, nullable=False)
+    constraint_type = Column(Integer, default=0, nullable=False)  # MSPDI ConstraintType (0 = As Soon As Possible)
+    constraint_date = Column(DateTime, nullable=True)
+    priority = Column(Integer, nullable=True)
+
+    project = relationship("ProjectDB", back_populates="tasks")
+    links = relationship("ProjectTaskLinkDB", back_populates="task", cascade="all, delete-orphan")
+
+
+class ProjectTaskLinkDB(Base):
+    """Predecessor link of a task (MSPDI PredecessorLink)."""
+    __tablename__ = "project_task_links"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_id = Column(Integer, ForeignKey("project_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    predecessor_uid = Column(Integer, nullable=False)
+    link_type = Column(Integer, default=1, nullable=False)  # 0=FF, 1=FS, 2=SF, 3=SS
+    lag_minutes = Column(Float, default=0.0, nullable=False)
+
+    task = relationship("ProjectTaskDB", back_populates="links")
 
 
 class ProjectTeamResourceDB(Base):

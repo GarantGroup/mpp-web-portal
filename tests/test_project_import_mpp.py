@@ -51,8 +51,8 @@ def _build_test_mspdi_xml(top_task_name="Top Task Engine Overhaul Description", 
 
 def test_import_mpp_rejects_missing_or_invalid_pm(client):
     """Import must require a valid Project Manager from portal users list."""
-    xml_bytes = _build_test_mspdi_xml()
-    files = {"file": ("schedule.xml", xml_bytes, "application/xml")}
+    xml_bytes = _build_test_mspdi_xml(top_task_name="PM Validation Only Schedule 7Q3X", erp=None)
+    files = {"file": ("pmcheck_7q3x.xml", xml_bytes, "application/xml")}
 
     # Missing PM
     r_no_pm = client.post("/api/projects/import-mpp", data={"owner": ""}, files=files)

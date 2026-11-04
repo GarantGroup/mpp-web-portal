@@ -464,6 +464,23 @@ def build_ms_project_xml(
         ET.SubElement(b_res, "IsBudget").text = "1"
         ET.SubElement(b_res, "IsGeneric").text = "0"
         ET.SubElement(b_res, "IsInactive").text = "0"
+        next_row_id += 1
+
+    # Work-type Budget Resource (Task 0 Budget Work, hours) when the project carries budget work
+    budget_work_resource_uid = 9998
+    has_budget_work = template_req.budget_work_hours is not None and template_req.budget_work_hours > 0
+    if has_budget_work:
+        bw_res = ET.SubElement(resources_el, "Resource")
+        ET.SubElement(bw_res, "UID").text = str(budget_work_resource_uid)
+        ET.SubElement(bw_res, "ID").text = str(next_row_id)
+        ET.SubElement(bw_res, "Name").text = "Project Budget Work"
+        ET.SubElement(bw_res, "Type").text = "1"  # Work resource
+        ET.SubElement(bw_res, "IsNull").text = "0"
+        ET.SubElement(bw_res, "MaxUnits").text = "1.00"
+        ET.SubElement(bw_res, "AccrueAt").text = "3"
+        ET.SubElement(bw_res, "IsBudget").text = "1"
+        ET.SubElement(bw_res, "IsGeneric").text = "0"
+        ET.SubElement(bw_res, "IsInactive").text = "0"
 
     # 6. Assignments Section (Budget assignment to Task 0)
     assignments_el = ET.SubElement(root, "Assignments")
@@ -477,6 +494,17 @@ def build_ms_project_xml(
         ET.SubElement(budget_assignment, "ActualWork").text = "PT0H0M0S"
         ET.SubElement(budget_assignment, "RemainingWork").text = "PT0H0M0S"
         ET.SubElement(budget_assignment, "BudgetCost").text = f"{template_req.budget_cost:.2f}"
+    if has_budget_work:
+        total_minutes = int(round(template_req.budget_work_hours * 60))
+        work_assignment = ET.SubElement(assignments_el, "Assignment")
+        ET.SubElement(work_assignment, "UID").text = "2"
+        ET.SubElement(work_assignment, "TaskUID").text = "0"
+        ET.SubElement(work_assignment, "ResourceUID").text = str(budget_work_resource_uid)
+        ET.SubElement(work_assignment, "Units").text = "0"
+        ET.SubElement(work_assignment, "Work").text = "PT0H0M0S"
+        ET.SubElement(work_assignment, "ActualWork").text = "PT0H0M0S"
+        ET.SubElement(work_assignment, "RemainingWork").text = "PT0H0M0S"
+        ET.SubElement(work_assignment, "BudgetWork").text = f"PT{total_minutes // 60}H{total_minutes % 60}M0S"
 
     # Prettify and serialize XML output with explicit UTF-8 declaration
     rough_string = ET.tostring(root, encoding="utf-8")

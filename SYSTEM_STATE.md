@@ -60,6 +60,14 @@
    - Enforces `NVARCHAR` Unicode column compilation for MS SQL Server across all SQLAlchemy text definitions (`backend/app/db/session.py`).
    - Dynamic schema alignment (`_ensure_mssql_unicode`) to convert existing single-byte `VARCHAR` columns to `NVARCHAR` while preserving indexes and nullability.
    - Restores Baltic special characters (`ą, č, ę, ė, į, š, ų, ū, ž`) across calendar exceptions, resources, projects, and user display names.
+9. **MS Project (MSPDI) Schedule Alignment — Master Data, Tasks & Budget Work:**
+   - Currency scaling: `parse_project_xml` treats MSPDI files saved by Microsoft Project (identified by `<BuildNumber>`) as storing currency in hundredths of the unit and rescales `Cost`, `ActualCost`, `BaselineCost`, `BudgetCost`; portal/test generated XML (no `BuildNumber`) stays plain currency. `.mpp` files are converted through MPXJ's `MSPDIWriter` into the same extraction path (`_mpxj_to_mspdi_root`), so `.mpp` and `.xml` agree.
+   - `backend/app/services/mspdi_master_data.py` (`extract_master_data`): resources (type, group, e-mail, calendar, rate tables A–E with dated periods), calendars (weekdays, shifts, exceptions), custom field definitions (entity from FieldID high byte), tasks (WBS, outline, milestone, manual mode, constraints, predecessor links with lag) and Task 0 `BudgetWork` hours. Extra keys are added to the parser result; existing keys are unchanged.
+   - `backend/app/services/schedule_sync.py`: `replace_project_tasks` persists tasks into `project_tasks` / `project_task_links` on every import/upload (a schedule without tasks leaves stored tasks untouched); `import_master_data` upserts base calendars, custom fields, resources and rate periods without overwriting existing records (dry-run rolls back).
+   - Endpoints: `POST /api/schedule/import-master-data?dry_run=` (Admin) and `GET /api/projects/{project_id}/tasks`. `import-mpp` / `upload-schedule` responses gain `budget_work_hours` and `tasks_imported`.
+   - Schema: `projects.budget_work_hours`, tables `project_tasks`, `project_task_links` (Alembic `3d6648decc00`; `budget_work_hours` also covered by `_ensure_schema_columns`).
+   - Export: when a project has `budget_work_hours`, a Work-type `Project Budget Work` resource (`UID=9998`, `IsBudget=1`) is assigned to Task 0 with `<BudgetWork>`; the cost `Project Budget` resource (`UID=9999`) is unchanged.
+   - Test DB Isolation Guard (`tests/conftest.py`): forces `MSSQL_HOST=""` and `DATABASE_URL="sqlite:///./test_app_engine.db"` prior to `backend.app` module imports, asserts `app_engine.dialect.name == "sqlite"` during session setup, and cleans up `test_app_engine.db` on teardown so `pytest` never connects to or modifies the production database.
 
 
 ---

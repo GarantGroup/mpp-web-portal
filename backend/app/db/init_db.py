@@ -95,6 +95,12 @@ def _ensure_schema_columns() -> None:
             with engine.begin() as conn:
                 if "base_calendar_id" not in res_cols:
                     conn.execute(text("ALTER TABLE resources ADD base_calendar_id INTEGER NOT NULL DEFAULT 1"))
+
+        if "projects" in table_names:
+            proj_cols = {c["name"] for c in inspector.get_columns("projects")}
+            with engine.begin() as conn:
+                if "budget_work_hours" not in proj_cols:
+                    conn.execute(text("ALTER TABLE projects ADD budget_work_hours FLOAT"))
     except Exception as e:
         print("Schema column check notice:", e)
 

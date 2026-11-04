@@ -1225,6 +1225,7 @@ from backend.app.models.schemas import (
     ProjectRefreshRequest,
 )
 from backend.app.services.mpxj_parser import parse_project_file
+from backend.app.services.schedule_sync import import_master_data, replace_project_tasks
 
 
 def _is_project_owner(proj: ProjectDB, user: CurrentUser) -> bool:
@@ -1629,6 +1630,7 @@ def export_project_template_by_id(
         calendar_id=proj.calendar_id,
         selected_resource_ids=team_ids,
         budget_cost=proj.budget_cost,
+        budget_work_hours=proj.budget_work_hours,
         custom_fields=[
             CustomFieldDefinition(field_name="ERP Project Number", entity=CustomFieldEntityEnum.PROJECT, slot_number=1, alias="ERP Project Number"),
             CustomFieldDefinition(field_name="Cost Center", entity=CustomFieldEntityEnum.RESOURCE, slot_number=1, alias="Cost Center"),
@@ -1969,6 +1971,11 @@ def _apply_schedule_update_to_project(
     )
     db.add(snapshot)
 
+    file_budget_work = parsed.get("budget_work_hours")
+    if file_budget_work is not None and file_budget_work > 0.0:
+        proj.budget_work_hours = file_budget_work
+    tasks_imported = replace_project_tasks(db, proj.id, parsed.get("tasks"))
+
     # Update project last_updated_by and last_updated_at
     proj.last_updated_by = user.email
     proj.last_updated_at = now
@@ -2032,6 +2039,8 @@ def _apply_schedule_update_to_project(
         },
         "file_resources": file_resources,
         "generic_resources_to_replace": generic_found,
+        "budget_work_hours": proj.budget_work_hours,
+        "tasks_imported": tasks_imported,
     }
 
 
@@ -2387,11 +2396,13 @@ async def import_project_from_mpp(
         start_date=parsed.get("start_date") or date.today(),
         status="OPEN",
         budget_cost=effective_budget,
+        budget_work_hours=(parsed.get("budget_work_hours") or None),
         last_updated_by=user.email,
         last_updated_at=datetime.utcnow(),
     )
     db.add(new_project)
     db.flush()
+    tasks_imported = replace_project_tasks(db, new_project.id, parsed.get("tasks"))
 
     # 9. Link active stage definitions
     active_stages = db.query(StageDefinitionDB).filter(StageDefinitionDB.is_active == True).all()
@@ -2458,6 +2469,8 @@ async def import_project_from_mpp(
         "status": new_project.status,
         "start_date": new_project.start_date.isoformat() if new_project.start_date else None,
         "message": f"Project '{new_project.name}' imported successfully from '{filename}'",
+        "budget_work_hours": new_project.budget_work_hours,
+        "tasks_imported": tasks_imported,
         "metrics": {
             "percent_complete": init_snap.percent_complete,
             "percent_work_complete": init_snap.percent_work_complete,
@@ -2472,6 +2485,84 @@ async def import_project_from_mpp(
         },
     }
 
+
+
+@router.get("/api/projects/{project_id}/tasks", tags=["Projects"])
+def list_project_tasks(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """
+    Returns the task structure (WBS, outline, predecessors, constraints, milestones, manual mode)
+    stored from the most recent schedule import / upload of the project.
+    """
+    proj = db.query(ProjectDB).filter(ProjectDB.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    _assert_project_access(proj, user)
+
+    return {
+        "project_id": proj.id,
+        "task_count": len(proj.tasks),
+        "tasks": [
+            {
+                "uid": t.task_uid,
+                "id": t.task_id,
+                "name": t.name,
+                "wbs": t.wbs,
+                "outline_number": t.outline_number,
+                "outline_level": t.outline_level,
+                "is_summary": t.is_summary,
+                "is_milestone": t.is_milestone,
+                "is_manual": t.is_manual,
+                "is_active": t.is_active,
+                "start": t.start_date.isoformat() if t.start_date else None,
+                "finish": t.finish_date.isoformat() if t.finish_date else None,
+                "duration_hours": t.duration_hours,
+                "work_hours": t.work_hours,
+                "percent_complete": t.percent_complete,
+                "percent_work_complete": t.percent_work_complete,
+                "cost": t.cost,
+                "actual_cost": t.actual_cost,
+                "baseline_cost": t.baseline_cost,
+                "constraint_type": t.constraint_type,
+                "constraint_date": t.constraint_date.isoformat() if t.constraint_date else None,
+                "predecessors": [
+                    {"uid": l.predecessor_uid, "type": l.link_type, "lag_minutes": l.lag_minutes} for l in t.links
+                ],
+            }
+            for t in proj.tasks
+        ],
+    }
+
+
+@router.post("/api/schedule/import-master-data", tags=["Import"])
+async def import_master_data_from_schedule(
+    file: UploadFile = File(...),
+    dry_run: bool = Query(True, description="When true, only previews what would be created without saving"),
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(require_roles(["Admin"])),
+):
+    """
+    Imports portal master data from an MPP / MSPDI XML schedule: base calendars (with shifts and exceptions),
+    custom field definitions, resources (group, e-mail, type, calendar) and cost rate tables A-E.
+    Existing records are matched by name / e-mail / field id / rate table + effective date and never overwritten.
+    """
+    content = await _read_and_validate_upload(file, (".mpp", ".xml"))
+    filename = os.path.basename(file.filename or "schedule.mpp")
+    try:
+        parsed = parse_project_file(content, filename)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to parse project file: {str(e)}")
+
+    if not parsed.get("resources_detail") and not parsed.get("calendars") and not parsed.get("custom_fields"):
+        raise HTTPException(status_code=400, detail="The schedule file does not contain any resources, calendars or custom fields to import.")
+
+    try:
+        return import_master_data(db, parsed, created_by=user.email, dry_run=dry_run)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Master data import failed: {str(e)}")
 
 
 # --- Entra ID (Azure AD) Selective Directory Integration ---

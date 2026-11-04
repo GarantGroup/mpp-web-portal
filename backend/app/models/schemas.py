@@ -129,6 +129,7 @@ class ProjectTemplateRequest(BaseModel):
     calendar_id: int = 1
     selected_resource_ids: List[int] = Field(default_factory=list)
     budget_cost: Optional[float] = Field(default=None, description="Project budget set by Finance Manager")
+    budget_work_hours: Optional[float] = Field(default=None, description="Task 0 Budget Work in hours (Work-type budget resource)")
     custom_fields: List[CustomFieldDefinition] = Field(default_factory=list)
     project_custom_values: Dict[str, str] = Field(default_factory=dict)
 
