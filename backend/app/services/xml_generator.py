@@ -121,6 +121,22 @@ def compute_calendar_metrics(cal: Optional[CalendarModel]):
     return default_start, default_finish, minutes_per_day, minutes_per_week, days_per_month
 
 
+def _format_iso_duration(hours: float) -> str:
+    """Formats hours as an MSPDI ISO-8601 duration string (e.g. PT8H30M0S)."""
+    if not hours or hours <= 0:
+        return "PT0H0M0S"
+    total_seconds = int(round(hours * 3600))
+    h, rem = divmod(total_seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"PT{h}H{m}M{s}S"
+
+
+def _format_iso_dt(dt: Optional[datetime], fallback: str) -> str:
+    if dt is None:
+        return fallback
+    return dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def build_ms_project_xml(
     template_req: ProjectTemplateRequest,
     calendars: Dict[int, CalendarModel],
@@ -128,6 +144,9 @@ def build_ms_project_xml(
 ) -> str:
     """
     Builds a fully compliant MS Project XML document.
+    Exports project header, custom fields, calendars, Project Summary Task 0,
+    any stored project tasks (with predecessors, constraints, baselines, notes, extended attributes),
+    resources (with Rate Tables A-E), and assignments (budget + task resource assignments).
     """
     ns = "http://schemas.microsoft.com/project"
     root = ET.Element("Project", xmlns=ns)
@@ -144,6 +163,14 @@ def build_ms_project_xml(
     now_iso = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     start_iso = f"{template_req.start_date.isoformat()}T{def_start}"
 
+    task_finishes = [t.finish_date for t in (template_req.tasks or []) if t.finish_date is not None]
+    if task_finishes:
+        project_finish_iso = max(task_finishes).strftime("%Y-%m-%dT%H:%M:%S")
+    elif template_req.finish_date:
+        project_finish_iso = f"{template_req.finish_date.isoformat()}T{def_finish}"
+    else:
+        project_finish_iso = start_iso
+
     ET.SubElement(root, "SaveVersion").text = "14"  # Project 2010/2013/2016/2019/M365
     ET.SubElement(root, "Name").text = template_req.project_title
     ET.SubElement(root, "Title").text = template_req.project_title
@@ -153,7 +180,7 @@ def build_ms_project_xml(
     ET.SubElement(root, "LastSaved").text = now_iso
     ET.SubElement(root, "ScheduleFromStart").text = "1"
     ET.SubElement(root, "StartDate").text = start_iso
-    ET.SubElement(root, "FinishDate").text = start_iso
+    ET.SubElement(root, "FinishDate").text = project_finish_iso
     ET.SubElement(root, "FYStartDate").text = "1"
     ET.SubElement(root, "CriticalSlackLimit").text = "0"
     ET.SubElement(root, "CurrencyDigits").text = "2"
@@ -218,10 +245,22 @@ def build_ms_project_xml(
     # 3. Calendars Definition
     calendars_el = ET.SubElement(root, "Calendars")
 
-    # Write Base Calendars (All Active Enterprise Calendars, project selected calendar first)
+    # Write Base Calendars (All Active Enterprise Calendars + any calendars referenced by tasks/resources, project calendar first)
     all_active = [c for c in calendars.values() if getattr(c, "is_active", True)]
     active_dict = {c.id: c for c in all_active}
     active_dict[selected_cal.id] = selected_cal
+    for t in (template_req.tasks or []):
+        if t.calendar_uid and t.calendar_uid in calendars:
+            active_dict[t.calendar_uid] = calendars[t.calendar_uid]
+
+    assigned_res_ids = {a.resource_uid for a in (template_req.assignments or []) if a.resource_uid}
+    exported_resources = sorted(
+        [r for r in resources.values() if r.is_active or r.id in assigned_res_ids],
+        key=lambda x: x.id,
+    )
+    for res in exported_resources:
+        if res.base_calendar_id in calendars:
+            active_dict[res.base_calendar_id] = calendars[res.base_calendar_id]
 
     other_cals = sorted([c for cid, c in active_dict.items() if cid != selected_cal.id], key=lambda x: x.id)
     active_base_calendars = [selected_cal] + other_cals
@@ -297,11 +336,11 @@ def build_ms_project_xml(
                         ET.SubElement(wt_el, "FromTime").text = f_time
                         ET.SubElement(wt_el, "ToTime").text = t_time
 
-    # Write Resource-Specific Derived Calendars (ALL Active Resources)
+    # Write Resource-Specific Derived Calendars (ALL Exported Resources)
     # In MS Project, a Resource's BaseCalendarUID controls task scheduling when assigned.
     # If the resource uses the default calendar (1) or an inactive calendar, inherit the Project's selected Base Calendar
     # so selecting a Project Base Calendar (e.g. Afternoon 28h) actually schedules assigned resources on that calendar.
-    active_resources = sorted([r for r in resources.values() if r.is_active], key=lambda x: x.id)
+    active_resources = exported_resources
     active_base_uids = {c.id for c in active_base_calendars}
 
     for res in active_resources:
@@ -333,7 +372,7 @@ def build_ms_project_xml(
     ET.SubElement(summary_task, "OutlineLevel").text = "0"
     ET.SubElement(summary_task, "Priority").text = "500"
     ET.SubElement(summary_task, "Start").text = start_iso
-    ET.SubElement(summary_task, "Finish").text = f"{template_req.start_date.isoformat()}T{def_finish}"
+    ET.SubElement(summary_task, "Finish").text = project_finish_iso if task_finishes or template_req.finish_date else f"{template_req.start_date.isoformat()}T{def_finish}"
     ET.SubElement(summary_task, "Duration").text = "PT0H0M0S"
     ET.SubElement(summary_task, "DurationFormat").text = "53"
     ET.SubElement(summary_task, "Work").text = "PT0H0M0S"
@@ -354,6 +393,89 @@ def build_ms_project_xml(
         tech_ext = ET.SubElement(summary_task, "ExtendedAttribute")
         ET.SubElement(tech_ext, "FieldID").text = "188744016"
         ET.SubElement(tech_ext, "Value").text = str(template_req.project_guid)
+
+    # Export stored project tasks (UIDs 1..N) when present
+    exported_task_uids = set()
+    sorted_tasks = sorted(
+        template_req.tasks or [],
+        key=lambda t: (t.task_id if t.task_id is not None else t.task_uid, t.task_uid),
+    )
+    for seq_idx, t in enumerate(sorted_tasks, start=1):
+        if t.task_uid <= 0 or t.task_uid in exported_task_uids:
+            continue
+        exported_task_uids.add(t.task_uid)
+        t_el = ET.SubElement(tasks_el, "Task")
+        t_id = t.task_id if (t.task_id is not None and t.task_id > 0) else seq_idx
+        t_start_iso = _format_iso_dt(t.start_date, start_iso)
+        t_finish_iso = _format_iso_dt(t.finish_date, t_start_iso)
+
+        ET.SubElement(t_el, "UID").text = str(t.task_uid)
+        ET.SubElement(t_el, "ID").text = str(t_id)
+        ET.SubElement(t_el, "Name").text = t.name
+        ET.SubElement(t_el, "Active").text = "1" if t.is_active else "0"
+        ET.SubElement(t_el, "Manual").text = "1" if t.is_manual else "0"
+        ET.SubElement(t_el, "Type").text = str(t.task_type if t.task_type in (0, 1, 2) else 0)
+        ET.SubElement(t_el, "IsNull").text = "0"
+        ET.SubElement(t_el, "CreateDate").text = now_iso
+        if t.wbs:
+            ET.SubElement(t_el, "WBS").text = t.wbs
+        if t.outline_number:
+            ET.SubElement(t_el, "OutlineNumber").text = t.outline_number
+        ET.SubElement(t_el, "OutlineLevel").text = str(max(1, t.outline_level or 1))
+        ET.SubElement(t_el, "Priority").text = str(t.priority if t.priority is not None else 500)
+        ET.SubElement(t_el, "Start").text = t_start_iso
+        ET.SubElement(t_el, "Finish").text = t_finish_iso
+        ET.SubElement(t_el, "Duration").text = _format_iso_duration(t.duration_hours)
+        ET.SubElement(t_el, "DurationFormat").text = "7"
+        ET.SubElement(t_el, "Work").text = _format_iso_duration(t.work_hours)
+        ET.SubElement(t_el, "Milestone").text = "1" if t.is_milestone else "0"
+        ET.SubElement(t_el, "Summary").text = "1" if t.is_summary else "0"
+        ET.SubElement(t_el, "PercentComplete").text = str(int(round(t.percent_complete or 0.0)))
+        ET.SubElement(t_el, "PercentWorkComplete").text = str(int(round(t.percent_work_complete or 0.0)))
+        ET.SubElement(t_el, "Cost").text = f"{(t.cost or 0.0):.2f}"
+        ET.SubElement(t_el, "ActualCost").text = f"{(t.actual_cost or 0.0):.2f}"
+        if t.actual_start:
+            ET.SubElement(t_el, "ActualStart").text = t.actual_start.strftime("%Y-%m-%dT%H:%M:%S")
+        if t.actual_finish:
+            ET.SubElement(t_el, "ActualFinish").text = t.actual_finish.strftime("%Y-%m-%dT%H:%M:%S")
+        if t.actual_work_hours:
+            ET.SubElement(t_el, "ActualWork").text = _format_iso_duration(t.actual_work_hours)
+        if t.remaining_work_hours:
+            ET.SubElement(t_el, "RemainingWork").text = _format_iso_duration(t.remaining_work_hours)
+        if t.fixed_cost:
+            ET.SubElement(t_el, "FixedCost").text = f"{t.fixed_cost:.2f}"
+        ET.SubElement(t_el, "ConstraintType").text = str(t.constraint_type or 0)
+        if t.constraint_date:
+            ET.SubElement(t_el, "ConstraintDate").text = t.constraint_date.strftime("%Y-%m-%dT%H:%M:%S")
+        if t.deadline:
+            ET.SubElement(t_el, "Deadline").text = t.deadline.strftime("%Y-%m-%dT%H:%M:%S")
+        if t.calendar_uid and t.calendar_uid in active_base_uids:
+            ET.SubElement(t_el, "CalendarUID").text = str(t.calendar_uid)
+        if t.notes:
+            ET.SubElement(t_el, "Notes").text = t.notes
+
+        for pred in t.predecessors or []:
+            pl_el = ET.SubElement(t_el, "PredecessorLink")
+            ET.SubElement(pl_el, "PredecessorUID").text = str(pred.predecessor_uid)
+            ET.SubElement(pl_el, "Type").text = str(pred.link_type if pred.link_type is not None else 1)
+            ET.SubElement(pl_el, "CrossProject").text = "0"
+            ET.SubElement(pl_el, "LinkLag").text = str(int(round((pred.lag_minutes or 0.0) * 10)))
+            ET.SubElement(pl_el, "LagFormat").text = "7"
+
+        for ea in t.extended_attributes or []:
+            t_ext = ET.SubElement(t_el, "ExtendedAttribute")
+            ET.SubElement(t_ext, "FieldID").text = str(ea.field_id)
+            ET.SubElement(t_ext, "Value").text = str(ea.value)
+
+        if t.baseline_cost or t.baseline_start or t.baseline_finish:
+            b_el = ET.SubElement(t_el, "Baseline")
+            ET.SubElement(b_el, "Number").text = "0"
+            if t.baseline_start:
+                ET.SubElement(b_el, "Start").text = t.baseline_start.strftime("%Y-%m-%dT%H:%M:%S")
+            if t.baseline_finish:
+                ET.SubElement(b_el, "Finish").text = t.baseline_finish.strftime("%Y-%m-%dT%H:%M:%S")
+            if t.baseline_cost:
+                ET.SubElement(b_el, "Cost").text = f"{t.baseline_cost:.2f}"
 
     # 5. Resources Section
     # IMPORTANT: In MS Project Desktop, <ID> is the 1-based row position on the Resource Sheet
@@ -482,11 +604,13 @@ def build_ms_project_xml(
         ET.SubElement(bw_res, "IsGeneric").text = "0"
         ET.SubElement(bw_res, "IsInactive").text = "0"
 
-    # 6. Assignments Section (Budget assignment to Task 0)
+    # 6. Assignments Section (Budget assignments to Task 0 + Task-to-Resource assignments)
     assignments_el = ET.SubElement(root, "Assignments")
+    used_assignment_uids = set()
     if has_budget:
         budget_assignment = ET.SubElement(assignments_el, "Assignment")
         ET.SubElement(budget_assignment, "UID").text = "1"
+        used_assignment_uids.add(1)
         ET.SubElement(budget_assignment, "TaskUID").text = "0"
         ET.SubElement(budget_assignment, "ResourceUID").text = str(budget_resource_uid)
         ET.SubElement(budget_assignment, "Units").text = "0"
@@ -498,6 +622,7 @@ def build_ms_project_xml(
         total_minutes = int(round(template_req.budget_work_hours * 60))
         work_assignment = ET.SubElement(assignments_el, "Assignment")
         ET.SubElement(work_assignment, "UID").text = "2"
+        used_assignment_uids.add(2)
         ET.SubElement(work_assignment, "TaskUID").text = "0"
         ET.SubElement(work_assignment, "ResourceUID").text = str(budget_work_resource_uid)
         ET.SubElement(work_assignment, "Units").text = "0"
@@ -505,6 +630,36 @@ def build_ms_project_xml(
         ET.SubElement(work_assignment, "ActualWork").text = "PT0H0M0S"
         ET.SubElement(work_assignment, "RemainingWork").text = "PT0H0M0S"
         ET.SubElement(work_assignment, "BudgetWork").text = f"PT{total_minutes // 60}H{total_minutes % 60}M0S"
+
+    exported_res_uids = {r.id for r in active_resources}
+    next_asgn_uid = max(used_assignment_uids, default=0) + 1
+    for a in (template_req.assignments or []):
+        if a.task_uid not in exported_task_uids or a.resource_uid not in exported_res_uids:
+            continue
+        a_uid = a.assignment_uid if (a.assignment_uid and a.assignment_uid not in used_assignment_uids) else next_asgn_uid
+        used_assignment_uids.add(a_uid)
+        next_asgn_uid = max(next_asgn_uid + 1, a_uid + 1)
+
+        a_el = ET.SubElement(assignments_el, "Assignment")
+        ET.SubElement(a_el, "UID").text = str(a_uid)
+        ET.SubElement(a_el, "TaskUID").text = str(a.task_uid)
+        ET.SubElement(a_el, "ResourceUID").text = str(a.resource_uid)
+        ET.SubElement(a_el, "PercentWorkComplete").text = str(int(round(a.percent_work_complete or 0.0)))
+        ET.SubElement(a_el, "Units").text = f"{(a.units if a.units is not None else 1.0):.2f}"
+        ET.SubElement(a_el, "Work").text = _format_iso_duration(a.work_hours)
+        ET.SubElement(a_el, "ActualWork").text = _format_iso_duration(a.actual_work_hours)
+        ET.SubElement(a_el, "RemainingWork").text = _format_iso_duration(a.remaining_work_hours)
+        if a.start_date:
+            ET.SubElement(a_el, "Start").text = a.start_date.strftime("%Y-%m-%dT%H:%M:%S")
+        if a.finish_date:
+            ET.SubElement(a_el, "Finish").text = a.finish_date.strftime("%Y-%m-%dT%H:%M:%S")
+        ET.SubElement(a_el, "CostRateTable").text = str(a.cost_rate_table if 0 <= (a.cost_rate_table or 0) <= 4 else 0)
+        ET.SubElement(a_el, "Cost").text = f"{(a.cost or 0.0):.2f}"
+        ET.SubElement(a_el, "ActualCost").text = f"{(a.actual_cost or 0.0):.2f}"
+        if a.baseline_cost:
+            ab_el = ET.SubElement(a_el, "Baseline")
+            ET.SubElement(ab_el, "Number").text = "0"
+            ET.SubElement(ab_el, "Cost").text = f"{a.baseline_cost:.2f}"
 
     # Prettify and serialize XML output with explicit UTF-8 declaration
     rough_string = ET.tostring(root, encoding="utf-8")

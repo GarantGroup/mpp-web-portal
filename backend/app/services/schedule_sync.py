@@ -4,7 +4,8 @@ Persistence of schedule-derived data: project tasks (with predecessor links) and
 """
 
 from datetime import date
-from typing import Any, Dict, List, Optional
+import json
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -15,10 +16,14 @@ from backend.app.db.models import (
     CalendarWeekdayDB,
     CalendarWorkingShiftDB,
     CustomFieldDB,
+    ProjectAssignmentDB,
+    ProjectDB,
     ProjectTaskDB,
     ProjectTaskLinkDB,
+    ProjectTeamResourceDB,
     RatePeriodDB,
     ResourceDB,
+    ResourceFieldValueDB,
 )
 from backend.app.models.enums import (
     CustomFieldEntityEnum,
@@ -33,7 +38,12 @@ _RATE_OPEN_END_YEAR = 2049
 _BASELINE_98_CALENDAR_MARKER = "microsoft project 98 baseline calendar"
 
 
-def replace_project_tasks(db: Session, project_id: int, tasks: Optional[List[Dict[str, Any]]]) -> int:
+def replace_project_tasks(
+    db: Session,
+    project_id: int,
+    tasks: Optional[List[Dict[str, Any]]],
+    cal_uid_map: Optional[Dict[int, int]] = None,
+) -> int:
     """
     Replaces the stored task list of a project with the tasks parsed from the latest schedule.
     A schedule without tasks (only the project summary Task 0) leaves existing tasks untouched.
@@ -48,11 +58,17 @@ def replace_project_tasks(db: Session, project_id: int, tasks: Optional[List[Dic
         db.query(ProjectTaskLinkDB).filter(ProjectTaskLinkDB.task_id.in_(old_task_ids)).delete(synchronize_session=False)
         db.query(ProjectTaskDB).filter(ProjectTaskDB.id.in_(old_task_ids)).delete(synchronize_session=False)
 
+    cal_map = cal_uid_map or {}
     seen_uids = set()
     for t in tasks:
         if t["uid"] in seen_uids:
             continue
         seen_uids.add(t["uid"])
+        raw_cal_uid = t.get("calendar_uid")
+        mapped_cal_uid = cal_map.get(raw_cal_uid) if raw_cal_uid is not None else None
+        ext_attrs = t.get("extended_attributes") or []
+        ext_attrs_json = json.dumps(ext_attrs, ensure_ascii=False) if ext_attrs else None
+
         row = ProjectTaskDB(
             project_id=project_id,
             task_uid=t["uid"],
@@ -61,22 +77,34 @@ def replace_project_tasks(db: Session, project_id: int, tasks: Optional[List[Dic
             wbs=t.get("wbs"),
             outline_number=t.get("outline_number"),
             outline_level=t.get("outline_level") or 1,
+            task_type=t.get("task_type") if t.get("task_type") is not None else 0,
             is_summary=bool(t.get("is_summary")),
             is_milestone=bool(t.get("is_milestone")),
             is_manual=bool(t.get("is_manual")),
             is_active=bool(t.get("is_active", True)),
             start_date=t.get("start"),
             finish_date=t.get("finish"),
+            actual_start=t.get("actual_start"),
+            actual_finish=t.get("actual_finish"),
+            baseline_start=t.get("baseline_start"),
+            baseline_finish=t.get("baseline_finish"),
             duration_hours=t.get("duration_hours") or 0.0,
             work_hours=t.get("work_hours") or 0.0,
+            actual_work_hours=t.get("actual_work_hours") or 0.0,
+            remaining_work_hours=t.get("remaining_work_hours") or 0.0,
             percent_complete=t.get("percent_complete") or 0.0,
             percent_work_complete=t.get("percent_work_complete") or 0.0,
             cost=t.get("cost") or 0.0,
             actual_cost=t.get("actual_cost") or 0.0,
             baseline_cost=t.get("baseline_cost") or 0.0,
+            fixed_cost=t.get("fixed_cost") or 0.0,
             constraint_type=t.get("constraint_type") or 0,
             constraint_date=t.get("constraint_date"),
+            deadline=t.get("deadline"),
             priority=t.get("priority"),
+            calendar_uid=mapped_cal_uid,
+            notes=t.get("notes"),
+            extended_attributes_json=ext_attrs_json,
         )
         for link in t.get("predecessors") or []:
             row.links.append(
@@ -88,6 +116,58 @@ def replace_project_tasks(db: Session, project_id: int, tasks: Optional[List[Dic
             )
         db.add(row)
     return len(seen_uids)
+
+
+def replace_project_assignments(
+    db: Session,
+    project_id: int,
+    assignments: Optional[List[Dict[str, Any]]],
+    res_uid_map: Optional[Dict[int, int]] = None,
+    has_tasks: bool = False,
+) -> int:
+    """
+    Replaces the stored task-to-resource assignments of a project from the latest schedule.
+    If the schedule has neither tasks nor assignments, existing assignments are left untouched.
+    Returns the number of stored assignments.
+    """
+    if not assignments and not has_tasks:
+        return 0
+
+    db.query(ProjectAssignmentDB).filter(ProjectAssignmentDB.project_id == project_id).delete(synchronize_session=False)
+    if not assignments:
+        return 0
+
+    res_map = res_uid_map or {}
+    count = 0
+    for idx, a in enumerate(assignments, start=1):
+        file_res_uid = a.get("resource_uid")
+        portal_res_id = res_map.get(file_res_uid) if file_res_uid is not None else None
+        if portal_res_id is None and file_res_uid is not None:
+            # Fallback: check if file_res_uid directly matches an existing portal resource ID
+            if db.query(ResourceDB.id).filter(ResourceDB.id == file_res_uid).first():
+                portal_res_id = file_res_uid
+
+        row = ProjectAssignmentDB(
+            project_id=project_id,
+            assignment_uid=a.get("uid") or idx,
+            task_uid=a["task_uid"],
+            resource_id=portal_res_id,
+            resource_uid=file_res_uid,
+            units=a.get("units") if a.get("units") is not None else 1.0,
+            work_hours=a.get("work_hours") or 0.0,
+            actual_work_hours=a.get("actual_work_hours") or 0.0,
+            remaining_work_hours=a.get("remaining_work_hours") or 0.0,
+            cost=a.get("cost") or 0.0,
+            actual_cost=a.get("actual_cost") or 0.0,
+            baseline_cost=a.get("baseline_cost") or 0.0,
+            start_date=a.get("start"),
+            finish_date=a.get("finish"),
+            cost_rate_table=a.get("cost_rate_table") or 0,
+            percent_work_complete=a.get("percent_work_complete") or 0.0,
+        )
+        db.add(row)
+        count += 1
+    return count
 
 
 def _rate_dates(rate: Dict[str, Any]):
@@ -169,11 +249,15 @@ def _import_custom_fields(db: Session, parsed: Dict[str, Any], summary: Dict[str
         summary["custom_fields_created"] += 1
 
 
-def import_master_data(db: Session, parsed: Dict[str, Any], created_by: str, dry_run: bool = True) -> Dict[str, Any]:
+def _sync_master_data_core(
+    db: Session,
+    parsed: Dict[str, Any],
+    created_by: str,
+) -> Tuple[Dict[str, int], Dict[int, int], Dict[int, int]]:
     """
-    Upserts calendars, custom field definitions, resources and their cost rate tables from a parsed schedule.
-    Existing records (matched by name / email / field id / table+effective date) are never overwritten.
-    With dry_run=True all changes are rolled back and only the summary is returned.
+    Core non-destructive master data upsert used both by the standalone master data import
+    endpoint and by full project upload/update synchronization.
+    Returns (summary, file_cal_uid_to_portal_cal_id, file_res_uid_to_portal_res_id).
     """
     summary: Dict[str, int] = {
         "calendars_created": 0,
@@ -187,80 +271,118 @@ def import_master_data(db: Session, parsed: Dict[str, Any], created_by: str, dry
         "rates_skipped": 0,
     }
     calendar_by_uid_file = {c["uid"]: c for c in (parsed.get("calendars") or [])}
+    uid_to_cal_id = _import_calendars(db, parsed, summary)
+    _import_custom_fields(db, parsed, summary)
+    db.flush()
 
-    try:
-        uid_to_cal_id = _import_calendars(db, parsed, summary)
-        _import_custom_fields(db, parsed, summary)
+    cf_by_field_id = {cf.field_id: cf for cf in db.query(CustomFieldDB).all()}
+    uid_to_res_id: Dict[int, int] = {}
 
-        for res in parsed.get("resources_detail") or []:
-            name = (res.get("name") or "").strip()
-            if res.get("is_budget") or not name or name.startswith("<"):
-                summary["resources_skipped"] += 1
-                continue
+    for res in parsed.get("resources_detail") or []:
+        name = (res.get("name") or "").strip()
+        if res.get("is_budget") or not name or name.startswith("<"):
+            summary["resources_skipped"] += 1
+            continue
 
-            match = None
-            if res.get("email"):
-                match = db.query(ResourceDB).filter(ResourceDB.email.ilike(res["email"])).first()
-            if not match:
-                match = db.query(ResourceDB).filter(ResourceDB.name.ilike(name)).first()
+        match = None
+        if res.get("email"):
+            match = db.query(ResourceDB).filter(ResourceDB.email.ilike(res["email"])).first()
+        if not match:
+            match = db.query(ResourceDB).filter(ResourceDB.name.ilike(name)).first()
 
-            if match:
-                summary["resources_matched"] += 1
-                resource = match
-            else:
-                # Resource calendars are derived from a base calendar: link the base calendar by its portal id
-                file_cal = calendar_by_uid_file.get(res.get("calendar_uid"))
-                base_uid = file_cal["base_uid"] if file_cal and not file_cal["is_base"] else (file_cal["uid"] if file_cal else None)
-                base_cal_id = uid_to_cal_id.get(base_uid, 1) if base_uid is not None else 1
-                if not db.query(CalendarDB).filter(CalendarDB.id == base_cal_id).first():
-                    first_cal = db.query(CalendarDB).first()
-                    base_cal_id = first_cal.id if first_cal else 1
+        if match:
+            summary["resources_matched"] += 1
+            resource = match
+        else:
+            # Resource calendars are derived from a base calendar: link the base calendar by its portal id
+            file_cal = calendar_by_uid_file.get(res.get("calendar_uid"))
+            base_uid = file_cal["base_uid"] if file_cal and not file_cal["is_base"] else (file_cal["uid"] if file_cal else None)
+            base_cal_id = uid_to_cal_id.get(base_uid, 1) if base_uid is not None else 1
+            if not db.query(CalendarDB).filter(CalendarDB.id == base_cal_id).first():
+                first_cal = db.query(CalendarDB).first()
+                base_cal_id = first_cal.id if first_cal else 1
 
-                resource = ResourceDB(
-                    name=name[:255],
-                    email=res.get("email"),
-                    department=res.get("group"),
-                    resource_type=ResourceTypeEnum(res["resource_type"]),
-                    is_generic=bool(res.get("is_generic")),
-                    is_active=not res.get("is_inactive"),
-                    base_calendar_id=base_cal_id,
-                )
-                db.add(resource)
-                db.flush()
-                summary["resources_created"] += 1
-
-            for rate in res.get("rates") or []:
-                if not (rate["standard_rate"] or rate["overtime_rate"] or rate["cost_per_use"]):
-                    continue
-                eff, rates_to = _rate_dates(rate)
-                table = RateTableEnum(rate["rate_table"])
-                duplicate = (
-                    db.query(RatePeriodDB)
-                    .filter(
-                        RatePeriodDB.resource_id == resource.id,
-                        RatePeriodDB.rate_table == table,
-                        RatePeriodDB.effective_date == eff,
-                    )
-                    .first()
-                )
-                if duplicate:
-                    summary["rates_skipped"] += 1
-                    continue
-                db.add(
-                    RatePeriodDB(
-                        resource_id=resource.id,
-                        rate_table=table,
-                        standard_rate=rate["standard_rate"],
-                        overtime_rate=rate["overtime_rate"],
-                        cost_per_use=rate["cost_per_use"],
-                        effective_date=eff,
-                        rates_to=rates_to,
-                        created_by=created_by,
-                    )
-                )
-                summary["rates_created"] += 1
+            resource = ResourceDB(
+                name=name[:255],
+                email=res.get("email"),
+                department=res.get("group"),
+                resource_type=ResourceTypeEnum(res["resource_type"]),
+                is_generic=bool(res.get("is_generic")),
+                is_active=not res.get("is_inactive"),
+                base_calendar_id=base_cal_id,
+            )
+            db.add(resource)
             db.flush()
+            summary["resources_created"] += 1
 
+        if res.get("uid") is not None:
+            uid_to_res_id[res["uid"]] = resource.id
+
+        # Upsert missing resource extended attribute values
+        for ea in res.get("extended_attributes") or []:
+            cf = cf_by_field_id.get(str(ea["field_id"]))
+            if not cf:
+                continue
+            existing_fv = (
+                db.query(ResourceFieldValueDB)
+                .filter(
+                    ResourceFieldValueDB.resource_id == resource.id,
+                    ResourceFieldValueDB.custom_field_id == cf.id,
+                )
+                .first()
+            )
+            if not existing_fv:
+                db.add(
+                    ResourceFieldValueDB(
+                        resource_id=resource.id,
+                        custom_field_id=cf.id,
+                        value=str(ea["value"])[:500],
+                    )
+                )
+
+        for rate in res.get("rates") or []:
+            if not (rate["standard_rate"] or rate["overtime_rate"] or rate["cost_per_use"]):
+                continue
+            eff, rates_to = _rate_dates(rate)
+            table = RateTableEnum(rate["rate_table"])
+            duplicate = (
+                db.query(RatePeriodDB)
+                .filter(
+                    RatePeriodDB.resource_id == resource.id,
+                    RatePeriodDB.rate_table == table,
+                    RatePeriodDB.effective_date == eff,
+                )
+                .first()
+            )
+            if duplicate:
+                summary["rates_skipped"] += 1
+                continue
+            db.add(
+                RatePeriodDB(
+                    resource_id=resource.id,
+                    rate_table=table,
+                    standard_rate=rate["standard_rate"],
+                    overtime_rate=rate["overtime_rate"],
+                    cost_per_use=rate["cost_per_use"],
+                    effective_date=eff,
+                    rates_to=rates_to,
+                    created_by=created_by,
+                )
+            )
+            summary["rates_created"] += 1
+        db.flush()
+
+    return summary, uid_to_cal_id, uid_to_res_id
+
+
+def import_master_data(db: Session, parsed: Dict[str, Any], created_by: str, dry_run: bool = True) -> Dict[str, Any]:
+    """
+    Upserts calendars, custom field definitions, resources and their cost rate tables from a parsed schedule.
+    Existing records (matched by name / email / field id / table+effective date) are never overwritten.
+    With dry_run=True all changes are rolled back and only the summary is returned.
+    """
+    try:
+        summary, _, _ = _sync_master_data_core(db, parsed, created_by)
         if dry_run:
             db.rollback()
         else:
@@ -279,3 +401,54 @@ def import_master_data(db: Session, parsed: Dict[str, Any], created_by: str, dry
         raise
 
     return {**summary, "dry_run": dry_run, "committed": not dry_run}
+
+
+def sync_project_schedule_data(
+    db: Session,
+    project: ProjectDB,
+    parsed: Dict[str, Any],
+    changed_by: str,
+) -> Dict[str, Any]:
+    """
+    Synchronizes all schedule contents from an uploaded/imported MPP or MSPDI XML file
+    into the portal database and binds them to `project` within the caller's transaction:
+    - Custom base calendars (weekdays, shifts, exceptions) and project calendar binding
+    - Custom field definitions and resource field values
+    - Custom resources and Cost Rate Tables (A-E) + project team membership
+    - Full task hierarchy (WBS, outline, dates, work, costs, baselines, constraints, notes, extended attrs, predecessors)
+    - Task-to-resource assignments
+    """
+    master_summary, uid_to_cal_id, uid_to_res_id = _sync_master_data_core(db, parsed, changed_by)
+
+    # Bind project calendar if the uploaded schedule specifies a base calendar
+    proj_cal_uid = parsed.get("project_calendar_uid")
+    if proj_cal_uid is not None and proj_cal_uid in uid_to_cal_id:
+        project.calendar_id = uid_to_cal_id[proj_cal_uid]
+
+    # Ensure all schedule resources are linked to the project's team
+    existing_team_ids = {
+        row[0]
+        for row in db.query(ProjectTeamResourceDB.resource_id)
+        .filter(ProjectTeamResourceDB.project_id == project.id)
+        .all()
+    }
+    for portal_res_id in uid_to_res_id.values():
+        if portal_res_id not in existing_team_ids:
+            db.add(ProjectTeamResourceDB(project_id=project.id, resource_id=portal_res_id))
+            existing_team_ids.add(portal_res_id)
+
+    tasks_list = parsed.get("tasks") or []
+    tasks_imported = replace_project_tasks(db, project.id, tasks_list, cal_uid_map=uid_to_cal_id)
+    assignments_imported = replace_project_assignments(
+        db,
+        project.id,
+        parsed.get("assignments"),
+        res_uid_map=uid_to_res_id,
+        has_tasks=bool(tasks_list),
+    )
+
+    return {
+        "tasks_imported": tasks_imported,
+        "assignments_imported": assignments_imported,
+        "master_data_sync": master_summary,
+    }

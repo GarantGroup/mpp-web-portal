@@ -19,7 +19,7 @@ from backend.app.db.session import Base, configure_engine
 from backend.app.db import models  # Ensures all models are registered
 
 target_metadata = Base.metadata
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:

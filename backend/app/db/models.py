@@ -228,6 +228,7 @@ class ProjectDB(Base):
     snapshots = relationship("ProjectSnapshotDB", back_populates="project", cascade="all, delete-orphan", order_by="desc(ProjectSnapshotDB.recorded_at), desc(ProjectSnapshotDB.id)")
     team_members = relationship("ProjectTeamResourceDB", back_populates="project", cascade="all, delete-orphan")
     tasks = relationship("ProjectTaskDB", back_populates="project", cascade="all, delete-orphan", order_by="ProjectTaskDB.task_id")
+    assignments = relationship("ProjectAssignmentDB", back_populates="project", cascade="all, delete-orphan", order_by="ProjectAssignmentDB.assignment_uid")
 
 
 class ProjectTaskDB(Base):
@@ -242,22 +243,34 @@ class ProjectTaskDB(Base):
     wbs = Column(String(64), nullable=True)
     outline_number = Column(String(64), nullable=True)
     outline_level = Column(Integer, default=1, nullable=False)
+    task_type = Column(Integer, default=0, nullable=False)  # 0=Fixed Units, 1=Fixed Duration, 2=Fixed Work
     is_summary = Column(Boolean, default=False, nullable=False)
     is_milestone = Column(Boolean, default=False, nullable=False)
     is_manual = Column(Boolean, default=False, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     start_date = Column(DateTime, nullable=True)
     finish_date = Column(DateTime, nullable=True)
+    actual_start = Column(DateTime, nullable=True)
+    actual_finish = Column(DateTime, nullable=True)
+    baseline_start = Column(DateTime, nullable=True)
+    baseline_finish = Column(DateTime, nullable=True)
     duration_hours = Column(Float, default=0.0, nullable=False)
     work_hours = Column(Float, default=0.0, nullable=False)
+    actual_work_hours = Column(Float, default=0.0, nullable=False)
+    remaining_work_hours = Column(Float, default=0.0, nullable=False)
     percent_complete = Column(Float, default=0.0, nullable=False)
     percent_work_complete = Column(Float, default=0.0, nullable=False)
     cost = Column(Float, default=0.0, nullable=False)
     actual_cost = Column(Float, default=0.0, nullable=False)
     baseline_cost = Column(Float, default=0.0, nullable=False)
+    fixed_cost = Column(Float, default=0.0, nullable=False)
     constraint_type = Column(Integer, default=0, nullable=False)  # MSPDI ConstraintType (0 = As Soon As Possible)
     constraint_date = Column(DateTime, nullable=True)
+    deadline = Column(DateTime, nullable=True)
     priority = Column(Integer, nullable=True)
+    calendar_uid = Column(Integer, nullable=True)  # Portal CalendarDB.id if task uses a custom calendar
+    notes = Column(Text, nullable=True)
+    extended_attributes_json = Column(Text, nullable=True)  # JSON list of {"field_id": ..., "value": ...}
 
     project = relationship("ProjectDB", back_populates="tasks")
     links = relationship("ProjectTaskLinkDB", back_populates="task", cascade="all, delete-orphan")
@@ -274,6 +287,32 @@ class ProjectTaskLinkDB(Base):
     lag_minutes = Column(Float, default=0.0, nullable=False)
 
     task = relationship("ProjectTaskDB", back_populates="links")
+
+
+class ProjectAssignmentDB(Base):
+    """Task-to-resource assignment imported from a Microsoft Project schedule (MSPDI Assignment)."""
+    __tablename__ = "project_assignments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    assignment_uid = Column(Integer, nullable=False)  # MSPDI <UID>
+    task_uid = Column(Integer, nullable=False)        # MSPDI <TaskUID>
+    resource_id = Column(Integer, ForeignKey("resources.id", ondelete="SET NULL"), nullable=True, index=True)
+    resource_uid = Column(Integer, nullable=True)     # Original MSPDI <ResourceUID> fallback
+    units = Column(Float, default=1.0, nullable=False)
+    work_hours = Column(Float, default=0.0, nullable=False)
+    actual_work_hours = Column(Float, default=0.0, nullable=False)
+    remaining_work_hours = Column(Float, default=0.0, nullable=False)
+    cost = Column(Float, default=0.0, nullable=False)
+    actual_cost = Column(Float, default=0.0, nullable=False)
+    baseline_cost = Column(Float, default=0.0, nullable=False)
+    start_date = Column(DateTime, nullable=True)
+    finish_date = Column(DateTime, nullable=True)
+    cost_rate_table = Column(Integer, default=0, nullable=False)  # 0=A .. 4=E
+    percent_work_complete = Column(Float, default=0.0, nullable=False)
+
+    project = relationship("ProjectDB", back_populates="assignments")
+    resource = relationship("ResourceDB")
 
 
 class ProjectTeamResourceDB(Base):

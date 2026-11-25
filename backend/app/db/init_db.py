@@ -101,6 +101,36 @@ def _ensure_schema_columns() -> None:
             with engine.begin() as conn:
                 if "budget_work_hours" not in proj_cols:
                     conn.execute(text("ALTER TABLE projects ADD budget_work_hours FLOAT"))
+
+        if "project_tasks" in table_names:
+            task_cols = {c["name"] for c in inspector.get_columns("project_tasks")}
+            dt_type = "DATETIME" if engine.dialect.name != "postgresql" else "TIMESTAMP"
+            txt_type = "NVARCHAR(MAX)" if engine.dialect.name == "mssql" else "TEXT"
+            with engine.begin() as conn:
+                if "task_type" not in task_cols:
+                    conn.execute(text("ALTER TABLE project_tasks ADD task_type INTEGER NOT NULL DEFAULT 0"))
+                if "actual_start" not in task_cols:
+                    conn.execute(text(f"ALTER TABLE project_tasks ADD actual_start {dt_type}"))
+                if "actual_finish" not in task_cols:
+                    conn.execute(text(f"ALTER TABLE project_tasks ADD actual_finish {dt_type}"))
+                if "baseline_start" not in task_cols:
+                    conn.execute(text(f"ALTER TABLE project_tasks ADD baseline_start {dt_type}"))
+                if "baseline_finish" not in task_cols:
+                    conn.execute(text(f"ALTER TABLE project_tasks ADD baseline_finish {dt_type}"))
+                if "actual_work_hours" not in task_cols:
+                    conn.execute(text("ALTER TABLE project_tasks ADD actual_work_hours FLOAT NOT NULL DEFAULT 0.0"))
+                if "remaining_work_hours" not in task_cols:
+                    conn.execute(text("ALTER TABLE project_tasks ADD remaining_work_hours FLOAT NOT NULL DEFAULT 0.0"))
+                if "fixed_cost" not in task_cols:
+                    conn.execute(text("ALTER TABLE project_tasks ADD fixed_cost FLOAT NOT NULL DEFAULT 0.0"))
+                if "deadline" not in task_cols:
+                    conn.execute(text(f"ALTER TABLE project_tasks ADD deadline {dt_type}"))
+                if "calendar_uid" not in task_cols:
+                    conn.execute(text("ALTER TABLE project_tasks ADD calendar_uid INTEGER"))
+                if "notes" not in task_cols:
+                    conn.execute(text(f"ALTER TABLE project_tasks ADD notes {txt_type}"))
+                if "extended_attributes_json" not in task_cols:
+                    conn.execute(text(f"ALTER TABLE project_tasks ADD extended_attributes_json {txt_type}"))
     except Exception as e:
         print("Schema column check notice:", e)
 
@@ -130,6 +160,9 @@ def _ensure_mssql_unicode() -> None:
         ("audit_logs", "changed_by", "NVARCHAR(255)", "NOT NULL"),
         ("audit_logs", "details", "NVARCHAR(MAX)", "NULL"),
         ("project_stage_statuses", "updated_by", "NVARCHAR(255)", "NULL"),
+        ("project_tasks", "name", "NVARCHAR(500)", "NOT NULL"),
+        ("project_tasks", "notes", "NVARCHAR(MAX)", "NULL"),
+        ("project_tasks", "extended_attributes_json", "NVARCHAR(MAX)", "NULL"),
     ]
     try:
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:

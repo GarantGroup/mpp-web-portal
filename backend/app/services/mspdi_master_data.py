@@ -108,6 +108,32 @@ def _baseline_value(el: ET.Element, direct_tag: str, nested_tag: str, scale: flo
     return 0.0
 
 
+def _baseline_datetime(el: ET.Element, direct_tag: str, nested_tag: str) -> Optional[datetime]:
+    """Reads a baseline datetime (baseline 0 / un-numbered) from a direct tag or a nested <Baseline>."""
+    direct = _datetime(_text(el, direct_tag))
+    if direct:
+        return direct
+    for b in _children(el, "Baseline"):
+        number = _text(b, "Number")
+        if number not in (None, "0"):
+            continue
+        val = _datetime(_text(b, nested_tag))
+        if val:
+            return val
+    return None
+
+
+def _extract_extended_attr_values(el: ET.Element) -> List[Dict[str, str]]:
+    """Extracts <ExtendedAttribute><FieldID>...</FieldID><Value>...</Value></ExtendedAttribute> entries."""
+    attrs: List[Dict[str, str]] = []
+    for ea in _children(el, "ExtendedAttribute"):
+        fid = _text(ea, "FieldID")
+        val = _text(ea, "Value")
+        if fid and val is not None:
+            attrs.append({"field_id": fid, "value": val})
+    return attrs
+
+
 def _extract_resources(root: ET.Element, cost_scale: float) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for r in _children(_child(root, "Resources"), "Resource"):
@@ -142,6 +168,7 @@ def _extract_resources(root: ET.Element, cost_scale: float) -> List[Dict[str, An
             "initials": _text(r, "Initials"),
             "calendar_uid": _int(_text(r, "CalendarUID")),
             "rates": rates,
+            "extended_attributes": _extract_extended_attr_values(r),
         })
     return out
 
@@ -246,6 +273,9 @@ def _extract_tasks(root: ET.Element, cost_scale: float) -> List[Dict[str, Any]]:
                 # MSPDI LinkLag is expressed in tenths of a minute
                 "lag_minutes": _float(_text(link, "LinkLag")) / 10.0,
             })
+        cal_uid = _int(_text(t, "CalendarUID"))
+        if cal_uid is not None and cal_uid <= 0:
+            cal_uid = None
         out.append({
             "uid": uid,
             "id": _int(_text(t, "ID")),
@@ -253,23 +283,67 @@ def _extract_tasks(root: ET.Element, cost_scale: float) -> List[Dict[str, Any]]:
             "wbs": _text(t, "WBS"),
             "outline_number": _text(t, "OutlineNumber"),
             "outline_level": _int(_text(t, "OutlineLevel"), 1),
+            "task_type": _int(_text(t, "Type"), 0),
             "is_summary": _text(t, "Summary") == "1",
             "is_milestone": _text(t, "Milestone") == "1",
             "is_manual": _text(t, "Manual") == "1",
             "is_active": _text(t, "Active") != "0",
             "start": _datetime(_text(t, "Start")),
             "finish": _datetime(_text(t, "Finish")),
+            "actual_start": _datetime(_text(t, "ActualStart")),
+            "actual_finish": _datetime(_text(t, "ActualFinish")),
+            "baseline_start": _baseline_datetime(t, "BaselineStart", "Start"),
+            "baseline_finish": _baseline_datetime(t, "BaselineFinish", "Finish"),
             "duration_hours": _hours(_text(t, "Duration")),
             "work_hours": _hours(_text(t, "Work")),
+            "actual_work_hours": _hours(_text(t, "ActualWork")),
+            "remaining_work_hours": _hours(_text(t, "RemainingWork")),
             "percent_complete": _float(_text(t, "PercentComplete")),
             "percent_work_complete": _float(_text(t, "PercentWorkComplete")),
             "cost": round(_float(_text(t, "Cost")) * cost_scale, 2),
             "actual_cost": round(_float(_text(t, "ActualCost")) * cost_scale, 2),
             "baseline_cost": round(_baseline_value(t, "BaselineCost", "Cost", cost_scale), 2),
+            "fixed_cost": round(_float(_text(t, "FixedCost")) * cost_scale, 2),
             "constraint_type": _int(_text(t, "ConstraintType"), 0),
             "constraint_date": _datetime(_text(t, "ConstraintDate")),
+            "deadline": _datetime(_text(t, "Deadline")),
             "priority": _int(_text(t, "Priority")),
+            "calendar_uid": cal_uid,
+            "notes": _text(t, "Notes"),
             "predecessors": preds,
+            "extended_attributes": _extract_extended_attr_values(t),
+        })
+    return out
+
+
+def _extract_assignments(root: ET.Element, cost_scale: float) -> List[Dict[str, Any]]:
+    """Extracts task-to-resource assignments (excluding Task 0 budget assignments and unassigned placeholders)."""
+    out: List[Dict[str, Any]] = []
+    next_uid = 1
+    for a in _children(_child(root, "Assignments"), "Assignment"):
+        task_uid = _int(_text(a, "TaskUID"))
+        resource_uid = _int(_text(a, "ResourceUID"))
+        if task_uid is None or task_uid <= 0 or resource_uid is None or resource_uid <= 0:
+            continue
+        uid = _int(_text(a, "UID"))
+        if uid is None:
+            uid = next_uid
+        next_uid = max(next_uid + 1, uid + 1)
+        out.append({
+            "uid": uid,
+            "task_uid": task_uid,
+            "resource_uid": resource_uid,
+            "units": _float(_text(a, "Units"), 1.0),
+            "work_hours": _hours(_text(a, "Work")),
+            "actual_work_hours": _hours(_text(a, "ActualWork")),
+            "remaining_work_hours": _hours(_text(a, "RemainingWork")),
+            "cost": round(_float(_text(a, "Cost")) * cost_scale, 2),
+            "actual_cost": round(_float(_text(a, "ActualCost")) * cost_scale, 2),
+            "baseline_cost": round(_baseline_value(a, "BaselineCost", "Cost", cost_scale), 2),
+            "start": _datetime(_text(a, "Start")),
+            "finish": _datetime(_text(a, "Finish")),
+            "cost_rate_table": _int(_text(a, "CostRateTable"), 0) or 0,
+            "percent_work_complete": _float(_text(a, "PercentWorkComplete")),
         })
     return out
 
@@ -284,12 +358,13 @@ def _extract_budget_work_hours(root: ET.Element) -> float:
 
 
 def extract_master_data(root: ET.Element, cost_scale: float = 1.0) -> Dict[str, Any]:
-    """Returns resources (with rate tables), calendars, custom fields, tasks and budget work hours."""
+    """Returns resources (with rate tables), calendars, custom fields, tasks, assignments and budget work hours."""
     return {
         "resources_detail": _extract_resources(root, cost_scale),
         "calendars": _extract_calendars(root),
         "custom_fields": _extract_custom_fields(root),
         "tasks": _extract_tasks(root, cost_scale),
+        "assignments": _extract_assignments(root, cost_scale),
         "budget_work_hours": _extract_budget_work_hours(root),
         "minutes_per_day": _int(_text(root, "MinutesPerDay")),
         "minutes_per_week": _int(_text(root, "MinutesPerWeek")),

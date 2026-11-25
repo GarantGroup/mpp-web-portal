@@ -3,6 +3,7 @@ Database-backed REST API routes for MS Project Centralized Resource & Template H
 Enforces RBAC permissions, audit logging, multi-country calendars, and template exports.
 """
 
+import json
 import os
 import secrets
 import time
@@ -63,10 +64,14 @@ from backend.app.models.schemas import (
     PortalUserCreate,
     PortalUserModel,
     PortalUserUpdate,
+    ProjectAssignmentExportModel,
+    ProjectTaskExportModel,
     ProjectTemplateRequest,
     ProjectTransferRequest,
     ResourceAddByEmailRequest,
     ResourceModel,
+    TaskExtendedAttributeModel,
+    TaskPredecessorModel,
     WeekDayModel,
     WorkingShiftModel,
 )
@@ -1225,7 +1230,7 @@ from backend.app.models.schemas import (
     ProjectRefreshRequest,
 )
 from backend.app.services.mpxj_parser import parse_project_file
-from backend.app.services.schedule_sync import import_master_data, replace_project_tasks
+from backend.app.services.schedule_sync import import_master_data, replace_project_tasks, sync_project_schedule_data
 
 
 def _is_project_owner(proj: ProjectDB, user: CurrentUser) -> bool:
@@ -1620,6 +1625,120 @@ def export_project_template_by_id(
         # Default to all active resources if none explicitly attached
         team_ids = [r.id for r in db.query(ResourceDB).filter(ResourceDB.is_active == True).all()]
 
+    # Merge all enterprise/imported custom fields with core defaults (deduplicated by field_id)
+    custom_fields_list: List[CustomFieldDefinition] = [
+        CustomFieldDefinition(field_name="ERP Project Number", entity=CustomFieldEntityEnum.PROJECT, slot_number=1, alias="ERP Project Number"),
+        CustomFieldDefinition(field_name="Cost Center", entity=CustomFieldEntityEnum.RESOURCE, slot_number=1, alias="Cost Center"),
+    ]
+    seen_field_ids = {
+        get_field_id(cf.entity, cf.field_type, cf.slot_number)[0]
+        for cf in custom_fields_list
+    }
+    for cf_db in db.query(CustomFieldDB).all():
+        fid = str(cf_db.field_id)
+        if fid not in seen_field_ids:
+            seen_field_ids.add(fid)
+            custom_fields_list.append(
+                CustomFieldDefinition(
+                    field_id=fid,
+                    field_name=cf_db.field_name,
+                    entity=cf_db.entity,
+                    field_type=cf_db.field_type,
+                    slot_number=cf_db.slot_number,
+                    alias=cf_db.alias,
+                    default_value=cf_db.default_value,
+                )
+            )
+
+    export_tasks: List[ProjectTaskExportModel] = []
+    for t in proj.tasks:
+        ext_attrs: List[TaskExtendedAttributeModel] = []
+        if t.extended_attributes_json:
+            try:
+                raw_eas = json.loads(t.extended_attributes_json)
+                if isinstance(raw_eas, list):
+                    for item in raw_eas:
+                        if isinstance(item, dict) and item.get("field_id") and item.get("value") is not None:
+                            ext_attrs.append(
+                                TaskExtendedAttributeModel(
+                                    field_id=str(item["field_id"]),
+                                    value=str(item["value"]),
+                                )
+                            )
+            except Exception:
+                pass
+        export_tasks.append(
+            ProjectTaskExportModel(
+                task_uid=t.task_uid,
+                task_id=t.task_id,
+                name=t.name,
+                wbs=t.wbs,
+                outline_number=t.outline_number,
+                outline_level=t.outline_level,
+                task_type=getattr(t, "task_type", 0) or 0,
+                is_summary=t.is_summary,
+                is_milestone=t.is_milestone,
+                is_manual=t.is_manual,
+                is_active=t.is_active,
+                start_date=t.start_date,
+                finish_date=t.finish_date,
+                actual_start=getattr(t, "actual_start", None),
+                actual_finish=getattr(t, "actual_finish", None),
+                baseline_start=getattr(t, "baseline_start", None),
+                baseline_finish=getattr(t, "baseline_finish", None),
+                duration_hours=t.duration_hours,
+                work_hours=t.work_hours,
+                actual_work_hours=getattr(t, "actual_work_hours", 0.0) or 0.0,
+                remaining_work_hours=getattr(t, "remaining_work_hours", 0.0) or 0.0,
+                percent_complete=t.percent_complete,
+                percent_work_complete=t.percent_work_complete,
+                cost=t.cost,
+                actual_cost=t.actual_cost,
+                baseline_cost=t.baseline_cost,
+                fixed_cost=getattr(t, "fixed_cost", 0.0) or 0.0,
+                constraint_type=t.constraint_type,
+                constraint_date=t.constraint_date,
+                deadline=getattr(t, "deadline", None),
+                priority=t.priority,
+                calendar_uid=getattr(t, "calendar_uid", None),
+                notes=getattr(t, "notes", None),
+                predecessors=[
+                    TaskPredecessorModel(
+                        predecessor_uid=l.predecessor_uid,
+                        link_type=l.link_type,
+                        lag_minutes=l.lag_minutes,
+                    )
+                    for l in t.links
+                ],
+                extended_attributes=ext_attrs,
+            )
+        )
+
+    export_assignments: List[ProjectAssignmentExportModel] = []
+    for a in proj.assignments:
+        res_uid = a.resource_id or a.resource_uid
+        if not res_uid:
+            continue
+        export_assignments.append(
+            ProjectAssignmentExportModel(
+                assignment_uid=a.assignment_uid,
+                task_uid=a.task_uid,
+                resource_uid=res_uid,
+                units=a.units,
+                work_hours=a.work_hours,
+                actual_work_hours=a.actual_work_hours,
+                remaining_work_hours=a.remaining_work_hours,
+                cost=a.cost,
+                actual_cost=a.actual_cost,
+                baseline_cost=a.baseline_cost,
+                start_date=a.start_date,
+                finish_date=a.finish_date,
+                cost_rate_table=a.cost_rate_table,
+                percent_work_complete=a.percent_work_complete,
+            )
+        )
+
+    latest_snap = proj.snapshots[0] if proj.snapshots else None
     template_req = ProjectTemplateRequest(
         project_id=proj.id,
         project_guid=proj.project_guid,
@@ -1627,15 +1746,15 @@ def export_project_template_by_id(
         project_title=proj.name,
         company_name="Enterprise Global",
         start_date=proj.start_date or date.today(),
+        finish_date=latest_snap.finish_date if latest_snap else None,
         calendar_id=proj.calendar_id,
         selected_resource_ids=team_ids,
         budget_cost=proj.budget_cost,
         budget_work_hours=proj.budget_work_hours,
-        custom_fields=[
-            CustomFieldDefinition(field_name="ERP Project Number", entity=CustomFieldEntityEnum.PROJECT, slot_number=1, alias="ERP Project Number"),
-            CustomFieldDefinition(field_name="Cost Center", entity=CustomFieldEntityEnum.RESOURCE, slot_number=1, alias="Cost Center"),
-        ],
+        custom_fields=custom_fields_list,
         project_custom_values={"ERP Project Number": proj.erp_number},
+        tasks=export_tasks,
+        assignments=export_assignments,
     )
 
     return export_project_xml(template_req, db=db, user=user)
@@ -1974,7 +2093,9 @@ def _apply_schedule_update_to_project(
     file_budget_work = parsed.get("budget_work_hours")
     if file_budget_work is not None and file_budget_work > 0.0:
         proj.budget_work_hours = file_budget_work
-    tasks_imported = replace_project_tasks(db, proj.id, parsed.get("tasks"))
+    sync_result = sync_project_schedule_data(db, proj, parsed, changed_by=user.email)
+    tasks_imported = sync_result["tasks_imported"]
+    assignments_imported = sync_result["assignments_imported"]
 
     # Update project last_updated_by and last_updated_at
     proj.last_updated_by = user.email
@@ -2041,6 +2162,8 @@ def _apply_schedule_update_to_project(
         "generic_resources_to_replace": generic_found,
         "budget_work_hours": proj.budget_work_hours,
         "tasks_imported": tasks_imported,
+        "assignments_imported": assignments_imported,
+        "master_data_sync": sync_result["master_data_sync"],
     }
 
 
@@ -2402,7 +2525,9 @@ async def import_project_from_mpp(
     )
     db.add(new_project)
     db.flush()
-    tasks_imported = replace_project_tasks(db, new_project.id, parsed.get("tasks"))
+    sync_result = sync_project_schedule_data(db, new_project, parsed, changed_by=user.email)
+    tasks_imported = sync_result["tasks_imported"]
+    assignments_imported = sync_result["assignments_imported"]
 
     # 9. Link active stage definitions
     active_stages = db.query(StageDefinitionDB).filter(StageDefinitionDB.is_active == True).all()
@@ -2415,14 +2540,21 @@ async def import_project_from_mpp(
         )
         db.add(st_status)
 
-    # 10. Link team resources if found in file
+    # 10. Link any additional team resources matched by name if not already linked by sync_project_schedule_data
     file_resources = parsed.get("resources", [])
+    existing_team_ids = {
+        row[0]
+        for row in db.query(ProjectTeamResourceDB.resource_id)
+        .filter(ProjectTeamResourceDB.project_id == new_project.id)
+        .all()
+    }
     for r_info in file_resources:
         r_name = r_info.get("name")
-        if r_name:
+        if r_name and not r_info.get("is_budget"):
             match_res = db.query(ResourceDB).filter(ResourceDB.name.ilike(r_name.strip())).first()
-            if match_res:
+            if match_res and match_res.id not in existing_team_ids:
                 db.add(ProjectTeamResourceDB(project_id=new_project.id, resource_id=match_res.id))
+                existing_team_ids.add(match_res.id)
 
     # 11. Initial project snapshot capturing all parsed metrics
     init_snap = ProjectSnapshotDB(
@@ -2471,6 +2603,8 @@ async def import_project_from_mpp(
         "message": f"Project '{new_project.name}' imported successfully from '{filename}'",
         "budget_work_hours": new_project.budget_work_hours,
         "tasks_imported": tasks_imported,
+        "assignments_imported": assignments_imported,
+        "master_data_sync": sync_result["master_data_sync"],
         "metrics": {
             "percent_complete": init_snap.percent_complete,
             "percent_work_complete": init_snap.percent_work_complete,

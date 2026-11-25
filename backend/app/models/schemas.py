@@ -119,6 +119,72 @@ class CustomFieldDefinition(BaseModel):
     default_value: Optional[str] = None
 
 
+class TaskPredecessorModel(BaseModel):
+    predecessor_uid: int
+    link_type: int = 1
+    lag_minutes: float = 0.0
+
+
+class TaskExtendedAttributeModel(BaseModel):
+    field_id: str
+    value: str
+
+
+class ProjectTaskExportModel(BaseModel):
+    task_uid: int
+    task_id: Optional[int] = None
+    name: str
+    wbs: Optional[str] = None
+    outline_number: Optional[str] = None
+    outline_level: int = 1
+    task_type: int = 0
+    is_summary: bool = False
+    is_milestone: bool = False
+    is_manual: bool = False
+    is_active: bool = True
+    start_date: Optional[datetime] = None
+    finish_date: Optional[datetime] = None
+    actual_start: Optional[datetime] = None
+    actual_finish: Optional[datetime] = None
+    baseline_start: Optional[datetime] = None
+    baseline_finish: Optional[datetime] = None
+    duration_hours: float = 0.0
+    work_hours: float = 0.0
+    actual_work_hours: float = 0.0
+    remaining_work_hours: float = 0.0
+    percent_complete: float = 0.0
+    percent_work_complete: float = 0.0
+    cost: float = 0.0
+    actual_cost: float = 0.0
+    baseline_cost: float = 0.0
+    fixed_cost: float = 0.0
+    constraint_type: int = 0
+    constraint_date: Optional[datetime] = None
+    deadline: Optional[datetime] = None
+    priority: Optional[int] = None
+    calendar_uid: Optional[int] = None
+    notes: Optional[str] = None
+    predecessors: List[TaskPredecessorModel] = Field(default_factory=list)
+    extended_attributes: List[TaskExtendedAttributeModel] = Field(default_factory=list)
+
+
+class ProjectAssignmentExportModel(BaseModel):
+    assignment_uid: int
+    task_uid: int
+    resource_uid: int
+    units: float = 1.0
+    work_hours: float = 0.0
+    actual_work_hours: float = 0.0
+    remaining_work_hours: float = 0.0
+    cost: float = 0.0
+    actual_cost: float = 0.0
+    baseline_cost: float = 0.0
+    start_date: Optional[datetime] = None
+    finish_date: Optional[datetime] = None
+    cost_rate_table: int = 0
+    percent_work_complete: float = 0.0
+
+
 class ProjectTemplateRequest(BaseModel):
     project_id: Optional[int] = None
     project_guid: Optional[str] = None
@@ -126,12 +192,15 @@ class ProjectTemplateRequest(BaseModel):
     project_title: str
     company_name: Optional[str] = "Enterprise Global"
     start_date: date = Field(default_factory=date.today)
+    finish_date: Optional[date] = None
     calendar_id: int = 1
     selected_resource_ids: List[int] = Field(default_factory=list)
     budget_cost: Optional[float] = Field(default=None, description="Project budget set by Finance Manager")
     budget_work_hours: Optional[float] = Field(default=None, description="Task 0 Budget Work in hours (Work-type budget resource)")
     custom_fields: List[CustomFieldDefinition] = Field(default_factory=list)
     project_custom_values: Dict[str, str] = Field(default_factory=dict)
+    tasks: List[ProjectTaskExportModel] = Field(default_factory=list)
+    assignments: List[ProjectAssignmentExportModel] = Field(default_factory=list)
 
 
 class ProjectCreate(BaseModel):
