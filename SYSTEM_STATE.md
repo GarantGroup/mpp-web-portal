@@ -42,6 +42,7 @@
    - Runtime `.env` file modification via API (`POST /api/entra/config`) strictly blocked in `production` mode; Docker container runs as unprivileged `mppuser` with `no-new-privileges:true`.
    - Project template creation selects project owner exclusively from active portal users.
    - Admin-exclusive project ownership transfer (`PUT /api/projects/{id}/transfer`) with audit trail.
+   - Collapsible Portfolio Owner Groups (`index.html`): clicking any Project Manager group header/chevron toggles visibility of that manager's project rows (`collapsedPortfolioOwners`), persists state across portfolio refreshes, and coordinates cleanly with live portfolio search filtering.
 6. **Schedule Upload & Baseline/Budget Cost Engine (MS Project Compliant):**
    - Adheres to Microsoft Project logic: Task 0 Budget Resource assignments define `Budget Cost` and `Baseline Budget Cost`.
    - Work baseline costs roll up from leaf tasks when summary baseline cost is omitted or zero.

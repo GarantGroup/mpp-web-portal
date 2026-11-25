@@ -1534,6 +1534,46 @@
       }
     }
 
+    const collapsedPortfolioOwners = new Set();
+
+    function applyPortfolioRowVisibility() {
+      const searchEl = document.getElementById("portfolio-search");
+      const q = (searchEl ? searchEl.value : "").trim().toLowerCase();
+      document.querySelectorAll("#portfolio-tbody .project-row").forEach(row => {
+        const ownerKey = row.dataset.ownerGroup || "";
+        if (q) {
+          const txt = row.textContent.toLowerCase();
+          row.style.display = txt.includes(q) ? "" : "none";
+        } else {
+          row.style.display = collapsedPortfolioOwners.has(ownerKey) ? "none" : "";
+        }
+      });
+    }
+
+    function toggleOwnerGroup(ownerKey) {
+      const isNowCollapsed = !collapsedPortfolioOwners.has(ownerKey);
+      if (isNowCollapsed) {
+        collapsedPortfolioOwners.add(ownerKey);
+      } else {
+        collapsedPortfolioOwners.delete(ownerKey);
+      }
+
+      document.querySelectorAll("#portfolio-tbody .group-row").forEach(trGroup => {
+        if ((trGroup.dataset.ownerGroup || "") === ownerKey) {
+          trGroup.setAttribute("aria-expanded", String(!isNowCollapsed));
+          trGroup.title = isNowCollapsed ? "Click to show projects" : "Click to hide projects";
+          const icon = trGroup.querySelector(".group-chevron");
+          if (icon) {
+            icon.classList.toggle("fa-chevron-right", isNowCollapsed);
+            icon.classList.toggle("fa-chevron-down", !isNowCollapsed);
+          }
+        }
+      });
+
+      // Clear active search filter if user explicitly toggles a group while searching, or re-apply visibility
+      applyPortfolioRowVisibility();
+    }
+
     function renderPortfolioTable(data) {
       const tableHead = document.querySelector("#portfolio-table thead tr");
       // Remove previous stage headers (base columns: 12, so keep first 12)
@@ -1566,12 +1606,20 @@
       }
 
       data.groups.forEach(group => {
+        const ownerKey = (group.owner || "Unassigned").trim().toLowerCase();
+        const isCollapsed = collapsedPortfolioOwners.has(ownerKey);
+
         // Group Header Row (Yellow banner from Project Online)
         const trGroup = document.createElement("tr");
         trGroup.className = "group-row";
+        trGroup.dataset.ownerGroup = ownerKey;
+        trGroup.style.cursor = "pointer";
+        trGroup.setAttribute("aria-expanded", String(!isCollapsed));
+        trGroup.title = isCollapsed ? "Click to show projects" : "Click to hide projects";
+        trGroup.addEventListener("click", () => toggleOwnerGroup(ownerKey));
         
         let groupCells = `
-          <td><div class="group-title"><i class="fa-solid fa-chevron-down"></i> Owner: ${escapeHtml(group.owner)} (${group.project_count})</div></td>
+          <td><div class="group-title"><i class="fa-solid ${isCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'} group-chevron" style="width:14px; text-align:center;"></i> Owner: ${escapeHtml(group.owner)} (${group.project_count})</div></td>
           <td class="text-center">--</td>
           <td class="text-center">--</td>
           <td>${escapeHtml(group.summary.start_date || '--')}</td>
@@ -1598,6 +1646,10 @@
         group.projects.forEach(p => {
           const trProj = document.createElement("tr");
           trProj.className = "project-row";
+          trProj.dataset.ownerGroup = ownerKey;
+          if (isCollapsed) {
+            trProj.style.display = "none";
+          }
 
           // Format last update display: date + user
           const lastUpDate = escapeHtml(p.last_updated_at || "--");
@@ -1682,6 +1734,8 @@
           tbody.appendChild(trProj);
         });
       });
+
+      applyPortfolioRowVisibility();
     }
 
     function getStatusIconHtml(status) {
@@ -1744,11 +1798,7 @@
     }
 
     function filterPortfolio() {
-      const q = document.getElementById("portfolio-search").value.toLowerCase();
-      document.querySelectorAll(".project-row").forEach(row => {
-        const txt = row.textContent.toLowerCase();
-        row.style.display = txt.includes(q) ? "" : "none";
-      });
+      applyPortfolioRowVisibility();
     }
 
     // --- CREATE PROJECT TAB ---
