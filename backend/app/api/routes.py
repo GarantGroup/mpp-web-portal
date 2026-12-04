@@ -2421,7 +2421,7 @@ async def import_project_from_mpp(
     file: UploadFile = File(...),
     owner: Optional[str] = Form(None, description="Project Manager selected from portal users"),
     erp_number: Optional[str] = Form(None, description="Optional ERP project code"),
-    calendar_id: Optional[int] = Form(1, description="Enterprise calendar ID"),
+    calendar_id: Optional[int] = Form(None, description="Fallback enterprise calendar ID when the schedule has no project calendar"),
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(require_roles(["PM", "Admin"])),
 ):

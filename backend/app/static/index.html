@@ -595,10 +595,6 @@
             If left blank, matched by technical project ID / name or extracted from MPP Text1.
           </small>
         </div>
-        <div class="form-group" style="margin-bottom:1rem;">
-          <label for="import-proj-calendar">Enterprise Base Calendar</label>
-          <select id="import-proj-calendar" style="width:100%; padding:0.5rem;"></select>
-        </div>
         <div id="import-proj-error" class="badge" style="display:none; width:100%; box-sizing:border-box; background:#fde7e9; color:#a80000; padding:0.5rem; text-align:left; white-space:normal; font-size:0.8rem; border:1px solid #f8b4b8; margin-bottom:1rem;"></div>
         <div class="modal-actions">
           <button type="button" class="btn btn-secondary" onclick="closeImportProjectModal()">Cancel</button>
@@ -2225,19 +2221,6 @@
         }
       }
 
-      // Load calendars
-      const calSelect = document.getElementById("import-proj-calendar");
-      if (calSelect) {
-        try {
-          const calResp = await fetch("/api/calendars?include_inactive=false", { headers: getAuthHeaders() });
-          if (calResp.ok) {
-            const cals = await calResp.json();
-            calSelect.innerHTML = cals.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("");
-          }
-        } catch (err) {
-          console.error("Failed to load calendars for import modal:", err);
-        }
-      }
     }
 
     function closeImportProjectModal() {
@@ -2254,7 +2237,6 @@
       }
       const file = fileInput.files[0];
       const erp = document.getElementById("import-proj-erp").value.trim();
-      const calId = document.getElementById("import-proj-calendar").value;
 
       const btn = document.getElementById("btn-submit-import-proj");
       const origText = btn.innerHTML;
@@ -2265,7 +2247,6 @@
       formData.append("file", file);
       if (owner) formData.append("owner", owner);
       if (erp) formData.append("erp_number", erp);
-      if (calId) formData.append("calendar_id", calId);
 
       const errBox = document.getElementById("import-proj-error");
       if (errBox) errBox.style.display = "none";

@@ -10,7 +10,7 @@ import io
 import xml.etree.ElementTree as ET
 import pytest
 from datetime import date
-from backend.app.db.models import PortalUserDB, ProjectDB
+from backend.app.db.models import CalendarDB, PortalUserDB, ProjectDB
 
 
 def _build_test_mspdi_xml(top_task_name="Top Task Engine Overhaul Description", erp="26-9999", cost=15000.0):
@@ -134,6 +134,44 @@ def test_import_mpp_success_uses_top_task_description_and_assigns_pm(client, db_
     assert len(matching) == 1
     assert matching[0]["name"] == top_task_description
     assert matching[0]["owner"] == pm.display_name
+
+
+def test_import_mpp_uses_embedded_project_calendar_without_calendar_selection(client, db_session):
+    pm = db_session.query(PortalUserDB).filter(PortalUserDB.role == "PM").first()
+    if not pm:
+        pm = PortalUserDB(
+            email="test_pm_calendar_import@garant.lt",
+            display_name="Calendar Import PM",
+            role="PM",
+            source="LOCAL",
+            is_active=True,
+        )
+        db_session.add(pm)
+        db_session.commit()
+        db_session.refresh(pm)
+
+    ns = "http://schemas.microsoft.com/project"
+    root = ET.fromstring(_build_test_mspdi_xml(top_task_name="Embedded Calendar Schedule", erp="26-7790"))
+    ET.SubElement(root, f"{{{ns}}}CalendarUID").text = "42"
+    calendars = ET.SubElement(root, f"{{{ns}}}Calendars")
+    calendar = ET.SubElement(calendars, f"{{{ns}}}Calendar")
+    ET.SubElement(calendar, f"{{{ns}}}UID").text = "42"
+    ET.SubElement(calendar, f"{{{ns}}}Name").text = "Embedded Import Calendar"
+    ET.SubElement(calendar, f"{{{ns}}}IsBaseCalendar").text = "1"
+    ET.SubElement(calendar, f"{{{ns}}}BaseCalendarUID").text = "-1"
+
+    response = client.post(
+        "/api/projects/import-mpp",
+        data={"owner": pm.display_name, "erp_number": "26-7790"},
+        files={"file": ("embedded_calendar.xml", ET.tostring(root), "application/xml")},
+    )
+
+    assert response.status_code == 200, response.text
+    imported_calendar = db_session.query(CalendarDB).filter_by(name="Embedded Import Calendar").first()
+    imported_project = db_session.query(ProjectDB).filter_by(erp_number="26-7790").first()
+    assert imported_calendar is not None
+    assert imported_project is not None
+    assert imported_project.calendar_id == imported_calendar.id
 
 
 def test_mpxj_jvm_discovery_and_initialization():
