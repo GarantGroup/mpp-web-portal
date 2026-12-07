@@ -1897,20 +1897,14 @@ def get_portfolio_view(
     Returns enterprise project center view grouped by Owner (PM).
     Matches the exact layout of the MS Project Online portfolio center.
     Default filter: OPEN projects only.
-    Least privilege: PM can only view their own projects.
+    Project ownership is enforced separately by project modification endpoints.
     """
     active_stages = db.query(StageDefinitionDB).filter(StageDefinitionDB.is_active == True).order_by(StageDefinitionDB.sort_order).all()
     stage_columns = [{"id": s.id, "name": s.name, "code": s.code} for s in active_stages]
 
     query = db.query(ProjectDB)
 
-    # Least privilege: PM can only see their own projects
-    if "PM" in user.roles and not user.has_any_role(["Admin", "FinanceManager", "ResourceManager"]):
-        owner_filters = [ProjectDB.owner.ilike(f"%{user.email}%"), ProjectDB.owner.ilike(f"%{user.username}%")]
-        if user.display_name:
-            owner_filters.append(ProjectDB.owner.ilike(f"%{user.display_name}%"))
-        query = query.filter(or_(*owner_filters))
-    elif owner:
+    if owner:
         query = query.filter(ProjectDB.owner.ilike(f"%{owner}%"))
 
     # Status filter: default is OPEN

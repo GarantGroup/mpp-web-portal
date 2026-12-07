@@ -2,7 +2,7 @@
 Unit and integration tests for:
 1. Default Admin onboarding from Entra ID / INITIAL_ADMIN_EMAIL.
 2. SSO authentication config and /api/auth/me profile endpoint.
-3. Least privilege login (minimum role PM) and PM project isolation (PM only sees their own projects).
+3. Least privilege login (minimum role PM), owner-scoped project listings, and cross-owner portfolio visibility.
 4. Default OPEN project filtering and project status toggle (OPEN / CLOSED).
 """
 
@@ -131,8 +131,8 @@ def test_initial_admin_bootstrap(client, db_session, monkeypatch):
     assert p_user.source == "INITIAL_SETUP"
 
 
-def test_pm_project_isolation(client, db_session):
-    """Test least privilege: PM can ONLY see their own projects, while Admin sees all."""
+def test_pm_project_listing_and_portfolio_visibility(client, db_session):
+    """Project lists stay owner-scoped while the read-only portfolio shows all owners."""
     # Create two projects owned by different PMs
     p1 = ProjectDB(
         erp_number="26-TEST-PM1",
@@ -163,13 +163,21 @@ def test_pm_project_isolation(client, db_session):
     assert any(p["erp_number"] == "26-TEST-PM1" for p in pm1_projects)
     assert not any(p["erp_number"] == "26-TEST-PM2" for p in pm1_projects)
 
-    # In portfolio view, PM 1 only sees their group
+    # Portfolio view includes projects owned by other PMs.
     resp_port = client.get("/api/portfolio", headers=pm1_headers)
     assert resp_port.status_code == 200
     port_data = resp_port.json()
     owners = [g["owner"] for g in port_data["groups"]]
     assert "pm1@garantgroup.eu" in owners
-    assert "pm2@garantgroup.eu" not in owners
+    assert "pm2@garantgroup.eu" in owners
+
+    # Portfolio visibility does not grant permission to modify another PM's project.
+    resp_update_other_status = client.patch(
+        f"/api/projects/{p2.id}/status",
+        json={"status": "CLOSED"},
+        headers=pm1_headers,
+    )
+    assert resp_update_other_status.status_code == 403
 
     # Admin logs in -> sees BOTH projects
     admin_headers = {"X-User-Role": "Admin", "X-User-Email": "admin@enterprise.com"}
