@@ -299,3 +299,51 @@ def test_export_project_template_download_headers_and_delayed_blob_revoke(client
     assert "}, 60000);" in html_content
 
 
+
+
+def test_admin_delete_project(client, db_session):
+    from backend.app.db.models import (
+        AuditLogDB, ProjectDB, ProjectStageStatusDB, ProjectTeamResourceDB,
+    )
+
+    create_resp = client.post(
+        "/api/projects",
+        json={
+            "erp_number": "26-7777",
+            "name": "Delete Me Vessel",
+            "owner": "Jonas Jonaitis",
+            "start_date": "2026-06-01",
+            "calendar_id": 1,
+            "budget_cost": 1000.0,
+            "team_resource_ids": [1, 2],
+        },
+        headers={"X-User-Role": "PM", "X-User-Email": "jonas@garant.eu"},
+    )
+    assert create_resp.status_code == 201
+    proj_id = create_resp.json()["id"]
+    admin = {"X-User-Role": "Admin", "X-User-Email": "admin@enterprise.com"}
+
+    # Non-admin (even the owner PM) cannot delete
+    resp_pm = client.delete(
+        f"/api/projects/{proj_id}",
+        headers={"X-User-Role": "PM", "X-User-Email": "jonas@garant.eu"},
+    )
+    assert resp_pm.status_code == 403
+    assert client.get(f"/api/projects/{proj_id}").status_code == 200
+
+    # Admin deletes the project and its dependent rows
+    resp_ok = client.delete(f"/api/projects/{proj_id}", headers=admin)
+    assert resp_ok.status_code == 200
+    assert resp_ok.json()["deleted"] is True
+    assert client.get(f"/api/projects/{proj_id}").status_code == 404
+
+    db_session.expire_all()
+    assert db_session.query(ProjectDB).filter_by(id=proj_id).count() == 0
+    assert db_session.query(ProjectStageStatusDB).filter_by(project_id=proj_id).count() == 0
+    assert db_session.query(ProjectTeamResourceDB).filter_by(project_id=proj_id).count() == 0
+    assert db_session.query(AuditLogDB).filter_by(
+        entity_type="PROJECT", entity_id=str(proj_id), action="DELETE"
+    ).count() == 1
+
+    # Deleting again / unknown id returns 404
+    assert client.delete(f"/api/projects/{proj_id}", headers=admin).status_code == 404

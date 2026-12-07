@@ -2024,6 +2024,33 @@ def update_project_status(
     return {"id": proj.id, "status": proj.status, "message": f"Project marked as {proj.status}"}
 
 
+@router.delete("/api/projects/{project_id}", tags=["Projects"])
+def delete_project(
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(require_roles(["Admin"])),
+):
+    """
+    Permanently deletes a project and its dependent data (stage statuses, snapshots,
+    team members, tasks, task links, assignments) via ORM cascades. Admin only.
+    """
+    proj = db.query(ProjectDB).filter(ProjectDB.id == project_id).first()
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    label = f"{proj.erp_number or ''} {proj.name or ''}".strip()
+    db.delete(proj)
+    db.add(AuditLogDB(
+        entity_type="PROJECT",
+        entity_id=str(project_id),
+        action="DELETE",
+        changed_by=user.email,
+        details=f"Project '{label}' deleted",
+    ))
+    db.commit()
+    return {"id": project_id, "deleted": True, "message": f"Project '{label}' deleted"}
+
+
 # --- Project Schedule Upload & Refresh Endpoints (Phase 4) ---
 
 def _apply_schedule_update_to_project(
