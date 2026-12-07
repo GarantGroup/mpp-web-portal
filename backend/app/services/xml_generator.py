@@ -175,6 +175,46 @@ def compute_calendar_metrics(cal: Optional[CalendarModel]):
     return default_start, default_finish, minutes_per_day, minutes_per_week, days_per_month
 
 
+def _is_enterprise_field(field_id, field_name: Optional[str] = None) -> bool:
+    """
+    Project Online / Server enterprise fields (FieldID offset >= 0x8000, or built-ins such as Enterprise RBS)
+    only exist on a Project Server; MS Project Desktop refuses local MSPDI files that declare them.
+    """
+    try:
+        if int(field_id) & 0xFFFF >= 0x8000:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return bool(field_name) and field_name.strip().lower().startswith("enterprise")
+
+
+RATE_EPOCH_ISO = "1984-01-01T00:00:00"  # MS Project start of the first rate period
+RATE_OPEN_END_ISO = "2049-12-31T23:59:59"
+
+
+def _build_rate_periods(rates):
+    """
+    Builds a valid MS Project rate timeline per Cost Rate Table: periods sorted by effective date,
+    one period per effective date (last wins), no overlaps, each ending where the next one starts,
+    the first undated period starting at the MS Project epoch and the last one open-ended.
+    MS Project refuses files whose rate periods overlap or end before they start.
+    Returns (rate, table_index, rates_from_iso, rates_to_iso) sorted by (from, table).
+    """
+    by_table: Dict[int, Dict[date, object]] = {}
+    for rate in rates:
+        table_idx = RATE_TABLE_MAP.get(rate.rate_table, 0)
+        by_table.setdefault(table_idx, {})[rate.effective_date or date.min] = rate
+
+    periods = []
+    for table_idx, by_date in by_table.items():
+        starts = sorted(by_date)
+        for i, start in enumerate(starts):
+            from_iso = RATE_EPOCH_ISO if start == date.min else f"{start.isoformat()}T00:00:00"
+            to_iso = f"{starts[i + 1].isoformat()}T00:00:00" if i + 1 < len(starts) else RATE_OPEN_END_ISO
+            periods.append((by_date[start], table_idx, from_iso, to_iso))
+    return sorted(periods, key=lambda p: (p[2], p[1]))
+
+
 def _format_iso_duration(hours: float) -> str:
     """Formats hours as an MSPDI ISO-8601 duration string (e.g. PT8H30M0S)."""
     if not hours or hours <= 0:
@@ -275,6 +315,7 @@ def build_ms_project_xml(
     # 2. Extended Attributes (Custom Field Definitions)
     ext_attrs_el = ET.SubElement(root, "ExtendedAttributes")
     defined_field_ids = set()
+    enterprise_field_ids = set()
     for cf in template_req.custom_fields:
         field_id = cf.field_id
         field_name = cf.field_name
@@ -282,6 +323,9 @@ def build_ms_project_xml(
             field_id, internal_name = get_field_id(cf.entity, cf.field_type, cf.slot_number)
             if not field_name:
                 field_name = internal_name
+        if _is_enterprise_field(field_id, field_name):
+            enterprise_field_ids.add(str(field_id))
+            continue
 
         defined_field_ids.add(str(field_id))
         ext_attr = ET.SubElement(ext_attrs_el, "ExtendedAttribute")
@@ -439,6 +483,8 @@ def build_ms_project_xml(
         matched_cf = next((cf for cf in template_req.custom_fields if cf.field_name == field_name or cf.alias == field_name), None)
         if matched_cf:
             f_id = matched_cf.field_id or get_field_id(matched_cf.entity, matched_cf.field_type, matched_cf.slot_number)[0]
+            if str(f_id) in enterprise_field_ids or _is_enterprise_field(f_id):
+                continue
             task_ext = ET.SubElement(summary_task, "ExtendedAttribute")
             ET.SubElement(task_ext, "FieldID").text = str(f_id)
             ET.SubElement(task_ext, "Value").text = str(field_val)
@@ -517,6 +563,8 @@ def build_ms_project_xml(
             ET.SubElement(pl_el, "LagFormat").text = "7"
 
         for ea in t.extended_attributes or []:
+            if str(ea.field_id) in enterprise_field_ids or _is_enterprise_field(ea.field_id):
+                continue
             t_ext = ET.SubElement(t_el, "ExtendedAttribute")
             ET.SubElement(t_ext, "FieldID").text = str(ea.field_id)
             ET.SubElement(t_ext, "Value").text = str(ea.value)
@@ -599,6 +647,8 @@ def build_ms_project_xml(
             matched_cf = next((cf for cf in template_req.custom_fields if cf.field_name == field_name or cf.alias == field_name), None)
             if matched_cf:
                 f_id = matched_cf.field_id or get_field_id(matched_cf.entity, matched_cf.field_type, matched_cf.slot_number)[0]
+                if str(f_id) in enterprise_field_ids or _is_enterprise_field(f_id):
+                    continue
                 res_ext = ET.SubElement(res_el, "ExtendedAttribute")
                 ET.SubElement(res_ext, "FieldID").text = str(f_id)
                 ET.SubElement(res_ext, "Value").text = str(field_val)
@@ -606,18 +656,10 @@ def build_ms_project_xml(
         # Cost Rate Tables A-E (Rates strictly sorted chronologically)
         if res.rates:
             rates_el = ET.SubElement(res_el, "Rates")
-            # Sort rates strictly chronologically by effective_date
-            sorted_rates = sorted(res.rates, key=lambda r: (r.effective_date or date.min, RATE_TABLE_MAP.get(r.rate_table, 0)))
-
-            for rate in sorted_rates:
+            for rate, rate_table_idx, rates_from_iso, rates_to_iso in _build_rate_periods(res.rates):
                 rate_entry = ET.SubElement(rates_el, "Rate")
-                rate_table_idx = RATE_TABLE_MAP.get(rate.rate_table, 0)
-
-                effective_from = rate.effective_date or template_req.start_date
-                rates_to = rate.rates_to or date(2049, 12, 31)
-
-                ET.SubElement(rate_entry, "RatesFrom").text = f"{effective_from.isoformat()}T00:00:00"
-                ET.SubElement(rate_entry, "RatesTo").text = f"{rates_to.isoformat()}T23:59:59"
+                ET.SubElement(rate_entry, "RatesFrom").text = rates_from_iso
+                ET.SubElement(rate_entry, "RatesTo").text = rates_to_iso
                 ET.SubElement(rate_entry, "RateTable").text = str(rate_table_idx)
                 ET.SubElement(rate_entry, "StandardRate").text = f"{rate.standard_rate:.2f}"
                 ET.SubElement(rate_entry, "StandardRateFormat").text = "2"  # Per hour

@@ -327,6 +327,66 @@ def test_rate_tables_chronology_and_indices(sample_data):
     assert rates[2].find("p:StandardRate", ns).text == "75.00"
 
 
+def test_rate_periods_are_contiguous_and_never_inverted(sample_data):
+    """Imported rate history (undated first period) plus portal-added rates must form a valid MS Project timeline."""
+    res = sample_data["resources"][101].model_copy(update={"rates": [
+        CostRateItem(rate_table=RateTableEnum.A, standard_rate=17.0, effective_date=None, rates_to=date(2024, 2, 1)),
+        CostRateItem(rate_table=RateTableEnum.A, standard_rate=30.0, effective_date=date(2024, 2, 1), rates_to=date(2025, 7, 1)),
+        CostRateItem(rate_table=RateTableEnum.A, standard_rate=32.0, effective_date=date(2025, 7, 1)),
+        CostRateItem(rate_table=RateTableEnum.A, standard_rate=32.0, effective_date=date(2026, 12, 4)),
+        CostRateItem(rate_table=RateTableEnum.C, standard_rate=70.0, effective_date=date(2026, 1, 1)),
+        CostRateItem(rate_table=RateTableEnum.C, standard_rate=71.0, effective_date=date(2026, 1, 1)),
+    ]})
+    resources = {**sample_data["resources"], 101: res}
+    root = ET.fromstring(build_ms_project_xml(sample_data["req"], sample_data["calendars"], resources))
+    ns = {"p": "http://schemas.microsoft.com/project"}
+
+    by_table = {}
+    for r in root.findall("p:Resources/p:Resource[p:UID='101']/p:Rates/p:Rate", ns):
+        by_table.setdefault(r.findtext("p:RateTable", namespaces=ns), []).append(
+            (r.findtext("p:RatesFrom", namespaces=ns), r.findtext("p:RatesTo", namespaces=ns), r.findtext("p:StandardRate", namespaces=ns))
+        )
+
+    assert by_table["0"] == [
+        ("1984-01-01T00:00:00", "2024-02-01T00:00:00", "17.00"),
+        ("2024-02-01T00:00:00", "2025-07-01T00:00:00", "30.00"),
+        ("2025-07-01T00:00:00", "2026-12-04T00:00:00", "32.00"),
+        ("2026-12-04T00:00:00", "2049-12-31T23:59:59", "32.00"),
+    ]
+    # Duplicate effective date in one table collapses to a single period (last wins)
+    assert by_table["2"] == [("2026-01-01T00:00:00", "2049-12-31T23:59:59", "71.00")]
+    for periods in by_table.values():
+        assert all(f < t for f, t, _ in periods)
+
+
+def test_enterprise_custom_fields_are_not_exported(sample_data):
+    """Project Online enterprise fields make MS Project Desktop refuse the file, so they are left out."""
+    from backend.app.models.schemas import ProjectTaskExportModel, TaskExtendedAttributeModel
+
+    enterprise = [
+        CustomFieldDefinition(field_id="188776449", field_name="Enterprise Custom Field 2", alias="Health"),
+        CustomFieldDefinition(field_id="190873600", field_name="Enterprise Custom Field 1", alias="Project Departments"),
+        CustomFieldDefinition(field_id="205521540", field_name="Enterprise RBS", alias="RBS"),
+        CustomFieldDefinition(field_id="205553664", field_name="Enterprise Custom Field 1", alias="Team Name"),
+    ]
+    req = sample_data["req"].model_copy(update={
+        "custom_fields": sample_data["req"].custom_fields + enterprise,
+        "tasks": [ProjectTaskExportModel(task_uid=1, task_id=1, name="T", extended_attributes=[
+            TaskExtendedAttributeModel(field_id="188776449", value="Green"),
+            TaskExtendedAttributeModel(field_id="188743734", value="WP-01"),
+        ])],
+    })
+    root = ET.fromstring(build_ms_project_xml(req, sample_data["calendars"], sample_data["resources"]))
+    ns = {"p": "http://schemas.microsoft.com/project"}
+
+    declared = {e.findtext("p:FieldID", namespaces=ns) for e in root.findall("p:ExtendedAttributes/p:ExtendedAttribute", ns)}
+    assert declared.isdisjoint({"188776449", "190873600", "205521540", "205553664"})
+    assert {"188743731", "205520904"} <= declared  # regular portal fields stay
+
+    task_vals = [e.findtext("p:FieldID", namespaces=ns) for e in root.findall("p:Tasks/p:Task[p:UID='1']/p:ExtendedAttribute", ns)]
+    assert task_vals == ["188743734"]
+
+
 def test_field_id_calculations():
     # Task Text1
     fid_task_text1, name1 = get_field_id(CustomFieldEntityEnum.TASK, CustomFieldTypeEnum.TEXT, 1)
