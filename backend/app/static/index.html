@@ -1714,6 +1714,9 @@
           const transferBtn = isAdmin
             ? `<button class="btn btn-sm btn-secondary" onclick="openTransferProjectModal(${p.id})" title="Transfer project to another owner (${safeErpHtml})" style="padding:0.2rem 0.45rem; font-size:0.75rem; color:var(--primary); font-weight:600;"><i class="fa-solid fa-user-pen"></i> Transfer</button>`
             : "";
+          const deleteBtn = isAdmin
+            ? `<button class="btn btn-sm btn-secondary" onclick="deleteProject(${p.id}, '${safeErpAttr}')" title="Delete project ${safeErpHtml} permanently" style="padding:0.2rem 0.45rem; font-size:0.75rem; color:var(--accent, #C02F2E); font-weight:600;"><i class="fa-solid fa-trash"></i> Delete</button>`
+            : "";
 
           projCells += `
             <td class="text-center" style="white-space:nowrap;">
@@ -1726,6 +1729,7 @@
                 </button>
                 ${transferBtn}
                 ${statusActionBtn}
+                ${deleteBtn}
               </div>
             </td>
           `;
@@ -1790,6 +1794,27 @@
       } catch (e) {
         console.error("Error updating project status:", e);
         alert("Failed to update status: " + e.message);
+      }
+    }
+
+    async function deleteProject(projectId, erpNumber) {
+      if (!confirm(`Delete project ${erpNumber} permanently?
+
+All its stages, tasks, assignments and snapshots will be removed. This cannot be undone.`)) return;
+      try {
+        const resp = await fetch(`/api/projects/${projectId}`, {
+          method: "DELETE",
+          headers: getAuthHeaders()
+        });
+        if (resp.ok) {
+          loadPortfolio();
+        } else {
+          const err = await resp.json().catch(() => ({}));
+          alert("Permission denied or error: " + (err.detail || "Cannot delete project"));
+        }
+      } catch (e) {
+        console.error("Error deleting project:", e);
+        alert("Failed to delete project: " + e.message);
       }
     }
 

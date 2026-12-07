@@ -42,6 +42,7 @@
    - Runtime `.env` file modification via API (`POST /api/entra/config`) strictly blocked in `production` mode; Docker container runs as unprivileged `mppuser` with `no-new-privileges:true`.
    - Project template creation selects project owner exclusively from active portal users.
    - Admin-exclusive project ownership transfer (`PUT /api/projects/{id}/transfer`) with audit trail.
+   - Admin-exclusive project deletion (`DELETE /api/projects/{id}`, Delete button in Portfolio Actions column with confirmation): removes stage statuses, snapshots, team members, tasks, task links and assignments via ORM cascades and writes a `PROJECT`/`DELETE` audit log entry.
    - Collapsible Portfolio Owner Groups (`index.html`): clicking any Project Manager group header/chevron toggles visibility of that manager's project rows (`collapsedPortfolioOwners`), persists state across portfolio refreshes, and coordinates cleanly with live portfolio search filtering.
    - GARANT Service Corporate Branding (`index.html`, `backend/app/static/garant-service-logo.png`): applies official GARANT Service palette (`#001C36` Primary Deep Navy / `#C02F2E` Brand Accent Red), favicon, and transparent logo across the login gate and application header.
 6. **Schedule Upload & Baseline/Budget Cost Engine (MS Project Compliant):**
