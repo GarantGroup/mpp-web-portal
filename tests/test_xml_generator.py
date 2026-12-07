@@ -138,6 +138,49 @@ def test_build_ms_project_xml_valid_structure(sample_data):
     assert root.find("p:ScheduleFromStart", ns).text == "1"
 
 
+def test_exported_elements_follow_mspdi_schema_order(sample_data):
+    """MS Project Desktop refuses to open MSPDI files whose child elements violate the schema sequence."""
+    from datetime import datetime
+    from backend.app.models.schemas import (
+        ProjectAssignmentExportModel,
+        ProjectTaskExportModel,
+        TaskPredecessorModel,
+    )
+    from backend.app.services.xml_generator import MSPDI_ELEMENT_ORDER
+
+    dt = datetime(2026, 8, 25, 8, 0)
+    req = sample_data["req"].model_copy(update={
+        "budget_work_hours": 120.0,
+        "tasks": [
+            ProjectTaskExportModel(task_uid=1, task_id=1, name="Phase", is_summary=True, start_date=dt, finish_date=dt),
+            ProjectTaskExportModel(
+                task_uid=2, task_id=2, name="Work", outline_level=2, start_date=dt, finish_date=dt,
+                actual_start=dt, actual_finish=dt, actual_work_hours=4, remaining_work_hours=4, fixed_cost=10,
+                constraint_type=4, constraint_date=dt, deadline=dt, calendar_uid=1, notes="n",
+                baseline_cost=5, baseline_start=dt, predecessors=[TaskPredecessorModel(predecessor_uid=1)],
+            ),
+        ],
+        "assignments": [
+            ProjectAssignmentExportModel(
+                assignment_uid=5, task_uid=2, resource_uid=101, work_hours=8, actual_work_hours=4,
+                remaining_work_hours=4, cost=2, actual_cost=1, baseline_cost=3, start_date=dt, finish_date=dt,
+            )
+        ],
+    })
+    root = ET.fromstring(build_ms_project_xml(req, sample_data["calendars"], sample_data["resources"]))
+    prefix = "{http://schemas.microsoft.com/project}"
+
+    checked = 0
+    for tag, sequence in MSPDI_ELEMENT_ORDER.items():
+        for el in root.iter(prefix + tag):
+            child_tags = [c.tag.replace(prefix, "") for c in el]
+            assert all(t in sequence for t in child_tags), f"{tag}: unknown child in {child_tags}"
+            positions = [sequence.index(t) for t in child_tags]
+            assert positions == sorted(positions), f"{tag} children out of MSPDI order: {child_tags}"
+            checked += 1
+    assert checked > 10
+
+
 def test_project_summary_task_uid_0(sample_data):
     xml_str = build_ms_project_xml(sample_data["req"], sample_data["calendars"], sample_data["resources"])
     root = ET.fromstring(xml_str)

@@ -47,6 +47,60 @@ RESOURCE_TYPE_MAP: Dict[ResourceTypeEnum, int] = {
     ResourceTypeEnum.COST: 2,
 }
 
+# Canonical MSPDI <xs:sequence> child element order (http://schemas.microsoft.com/project).
+# MS Project Desktop validates element order and refuses to open files where it is violated.
+MSPDI_ELEMENT_ORDER: Dict[str, List[str]] = {
+    "Task": (
+        "UID GUID ID Name Active Manual Type IsNull CreateDate Contact WBS WBSLevel OutlineNumber "
+        "OutlineLevel Priority Start Finish Duration DurationFormat Work Stop Resume ResumeValid EffortDriven "
+        "Recurring OverAllocated Estimated Milestone Summary DisplayAsSummary Critical IsSubproject "
+        "IsSubprojectReadOnly SubprojectName ExternalTask ExternalTaskProject EarlyStart EarlyFinish "
+        "LateStart LateFinish StartVariance FinishVariance WorkVariance FreeSlack TotalSlack StartSlack "
+        "FinishSlack FixedCost FixedCostAccrual PercentComplete PercentWorkComplete Cost OvertimeCost "
+        "OvertimeWork ActualStart ActualFinish ActualDuration ActualCost ActualOvertimeCost ActualWork "
+        "ActualOvertimeWork RegularWork RemainingDuration RemainingCost RemainingWork RemainingOvertimeCost "
+        "RemainingOvertimeWork ACWP CV ConstraintType CalendarUID ConstraintDate Deadline LevelAssignments "
+        "LevelingCanSplit LevelingDelay LevelingDelayFormat PreLeveledStart PreLeveledFinish Hyperlink "
+        "HyperlinkAddress HyperlinkSubAddress IgnoreResourceCalendar Notes HideBar Rollup BCWS BCWP "
+        "PhysicalPercentComplete EarnedValueMethod PredecessorLink ActualWorkProtected "
+        "ActualOvertimeWorkProtected ExtendedAttribute Baseline OutlineCode IsPublished StatusManager "
+        "CommitmentStart CommitmentFinish CommitmentType StartText FinishText DurationText ManualStart "
+        "ManualFinish ManualDuration"
+    ).split(),
+    "Resource": (
+        "UID GUID ID Name Type IsNull Initials Phonetics NTAccount MaterialLabel Code Group WorkGroup "
+        "EmailAddress Hyperlink HyperlinkAddress HyperlinkSubAddress MaxUnits PeakUnits OverAllocated "
+        "AvailableFrom AvailableTo Start Finish CanLevel AccrueAt Work RegularWork OvertimeWork ActualWork "
+        "RemainingWork ActualOvertimeWork RemainingOvertimeWork PercentWorkComplete StandardRate "
+        "StandardRateFormat Cost OvertimeRate OvertimeRateFormat OvertimeCost CostPerUse ActualCost "
+        "ActualOvertimeCost RemainingCost RemainingOvertimeCost WorkVariance CostVariance SV CV ACWP "
+        "CalendarUID Notes BCWS BCWP IsGeneric IsInactive IsEnterprise BookingType ActualWorkProtected "
+        "ActualOvertimeWorkProtected ActiveDirectoryGUID CreationDate ExtendedAttribute Baseline OutlineCode "
+        "CostCenter IsCostResource AssnOwner AssnOwnerGuid IsBudget AvailabilityPeriods Rates"
+    ).split(),
+    "Assignment": (
+        "UID GUID TaskUID ResourceUID PercentWorkComplete ActualCost ActualFinish ActualOvertimeCost "
+        "ActualOvertimeWork ActualStart ActualWork ACWP Confirmed Cost CostRateTable CostVariance CV Delay "
+        "Finish FinishVariance Hyperlink HyperlinkAddress HyperlinkSubAddress WorkVariance HasFixedRateUnits "
+        "FixedMaterial LevelingDelay LevelingDelayFormat LinkedFields Milestone Notes Overallocated "
+        "OvertimeCost OvertimeWork PeakUnits RateScale RegularWork RemainingCost RemainingOvertimeCost "
+        "RemainingOvertimeWork RemainingWork ResponsePending Start Stop Resume StartVariance Summary SV Units "
+        "UpdateNeeded VAC Work WorkContour BCWS BCWP BookingType ActualWorkProtected "
+        "ActualOvertimeWorkProtected CreationDate AssnOwner AssnOwnerGuid BudgetCost BudgetWork "
+        "ExtendedAttribute Baseline"
+    ).split(),
+    "PredecessorLink": "PredecessorUID Type CrossProject CrossProjectName LinkLag LagFormat".split(),
+    "Baseline": "Number Start Finish Work Cost BCWS BCWP".split(),
+}
+
+
+def _apply_mspdi_element_order(root: ET.Element) -> None:
+    """Stable-sorts child elements of Task/Resource/Assignment (and nested links/baselines) into schema order."""
+    for tag, sequence in MSPDI_ELEMENT_ORDER.items():
+        rank = {name: idx for idx, name in enumerate(sequence)}
+        for el in root.iter(tag):
+            el[:] = sorted(el, key=lambda child: rank.get(child.tag, len(rank)))
+
 
 def compute_calendar_metrics(cal: Optional[CalendarModel]):
     """
@@ -660,6 +714,8 @@ def build_ms_project_xml(
             ab_el = ET.SubElement(a_el, "Baseline")
             ET.SubElement(ab_el, "Number").text = "0"
             ET.SubElement(ab_el, "Cost").text = f"{a.baseline_cost:.2f}"
+
+    _apply_mspdi_element_order(root)
 
     # Prettify and serialize XML output with explicit UTF-8 declaration
     rough_string = ET.tostring(root, encoding="utf-8")
