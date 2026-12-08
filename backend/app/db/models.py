@@ -223,6 +223,7 @@ class ProjectDB(Base):
     last_updated_by = Column(String(255), nullable=True)  # User email/name who last updated schedule or project
     last_updated_at = Column(DateTime, nullable=True)     # Timestamp of last update / schedule upload
     budget_work_hours = Column(Float, nullable=True)      # Task 0 Budget Work (hours) from the schedule, if any
+    resource_departments = Column(Text, nullable=True)    # JSON list of AD departments filtering exported resources; NULL = all
 
     stage_statuses = relationship("ProjectStageStatusDB", back_populates="project", cascade="all, delete-orphan")
     snapshots = relationship("ProjectSnapshotDB", back_populates="project", cascade="all, delete-orphan", order_by="desc(ProjectSnapshotDB.recorded_at), desc(ProjectSnapshotDB.id)")

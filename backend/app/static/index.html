@@ -301,6 +301,14 @@
           </div>
 
           <div style="margin-top: 1rem;">
+            <label style="font-weight: 600; font-size: 0.9rem; margin: 0;">Filter AD Resources by Department (optional):</label>
+            <div id="proj-dept-filter" style="display: flex; flex-wrap: wrap; gap: 0.35rem 1rem; margin-top: 0.35rem; padding: 0.5rem 0.6rem; border: 1px solid #d2d0ce; border-radius: 4px; background: #faf9f8; font-size: 0.85rem;">
+              <!-- Department checkboxes -->
+            </div>
+            <small style="color: var(--text-muted);">No department selected = all resources are exported. With a selection, the template contains only AD resources from the selected departments, plus locally created resources and the project team.</small>
+          </div>
+
+          <div style="margin-top: 1rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.5rem;">
               <label style="font-weight: 600; font-size: 0.9rem; margin: 0;">
                 Assign Resources to Project Team:
@@ -1869,6 +1877,25 @@ All its stages, tasks, assignments and snapshots will be removed. This cannot be
       const noMatchEl = document.getElementById("project-resource-no-match");
       if (noMatchEl) noMatchEl.style.display = "none";
 
+      // Load AD department filter checkboxes
+      const deptContainer = document.getElementById("proj-dept-filter");
+      if (deptContainer) {
+        let departments = [];
+        try {
+          const deptResp = await fetch("/api/resources/departments", { headers: getAuthHeaders() });
+          if (deptResp.ok) departments = await deptResp.json();
+        } catch (e) {
+          console.error("Failed to load departments:", e);
+        }
+        deptContainer.innerHTML = departments.length
+          ? departments.map(d => `
+              <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                <input type="checkbox" name="proj_dept" value="${escapeHtml(d)}" onchange="applyProjectDepartmentFilter()">
+                ${escapeHtml(d)}
+              </label>`).join("")
+          : `<span style="color: var(--text-muted);">No AD departments found.</span>`;
+      }
+
       // Load resources checkboxes
       const resResp = await fetch("/api/resources", { headers: getAuthHeaders() });
       allResources = await resResp.json();
@@ -1876,7 +1903,7 @@ All its stages, tasks, assignments and snapshots will be removed. This cannot be
       resContainer.innerHTML = allResources.map(r => {
         const searchKey = `${r.name || ''} ${r.department || ''} ${r.email || ''}`.toLowerCase();
         return `
-          <label class="proj-res-item" data-search="${escapeHtml(searchKey)}" style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem;cursor:pointer;padding:0.2rem 0.35rem;border-radius:3px;">
+          <label class="proj-res-item" data-search="${escapeHtml(searchKey)}" data-dept="${escapeHtml((r.department || '').trim().toLowerCase())}" data-ad="${(r.ad_upn || '').trim() ? '1' : '0'}" style="display:flex;align-items:center;gap:0.5rem;font-size:0.85rem;cursor:pointer;padding:0.2rem 0.35rem;border-radius:3px;">
             <input type="checkbox" name="team_res" value="${r.id}" checked onchange="updateProjectSelectedResourceCount()">
             <span><strong>${escapeHtml(r.name)}</strong> (${escapeHtml(r.department || 'General')})</span>
             ${r.is_generic ? '<span class="badge badge-generic">Generic</span>' : ''}
@@ -1892,7 +1919,7 @@ All its stages, tasks, assignments and snapshots will be removed. This cannot be
       let visibleCount = 0;
       items.forEach(item => {
         const haystack = (item.getAttribute("data-search") || item.textContent || "").toLowerCase();
-        const match = !q || haystack.includes(q);
+        const match = (!q || haystack.includes(q)) && item.dataset.deptHidden !== "1";
         item.style.display = match ? "flex" : "none";
         if (match) visibleCount++;
       });
@@ -1900,6 +1927,28 @@ All its stages, tasks, assignments and snapshots will be removed. This cannot be
       if (noMatchEl) {
         noMatchEl.style.display = (items.length > 0 && visibleCount === 0) ? "block" : "none";
       }
+    }
+
+    function selectedProjectDepartments() {
+      return Array.from(document.querySelectorAll("input[name='proj_dept']:checked")).map(cb => cb.value);
+    }
+
+    // Hides and unchecks AD resources outside the selected departments (team members are always exported);
+    // locally created resources stay available. Clearing the filter restores the default selection.
+    function applyProjectDepartmentFilter() {
+      const depts = selectedProjectDepartments().map(d => d.trim().toLowerCase());
+      document.querySelectorAll("#project-resource-checkboxes .proj-res-item").forEach(item => {
+        const outOfScope = depts.length > 0 && item.dataset.ad === "1" && !depts.includes(item.dataset.dept || "");
+        const cb = item.querySelector("input[name='team_res']");
+        if (outOfScope) {
+          if (cb) cb.checked = false;
+        } else if (item.dataset.deptHidden === "1" && cb) {
+          cb.checked = true;
+        }
+        item.dataset.deptHidden = outOfScope ? "1" : "0";
+      });
+      filterProjectTeamResources();
+      updateProjectSelectedResourceCount();
     }
 
     function toggleVisibleProjectResources(checkState) {
@@ -1940,7 +1989,8 @@ All its stages, tasks, assignments and snapshots will be removed. This cannot be
         calendar_id: parseInt(document.getElementById("proj-calendar").value),
         start_date: document.getElementById("proj-start-date").value,
         budget_cost: parseFloat(document.getElementById("proj-budget").value) || 0.0,
-        team_resource_ids: selectedIds
+        team_resource_ids: selectedIds,
+        resource_departments: selectedProjectDepartments()
       };
 
       try {

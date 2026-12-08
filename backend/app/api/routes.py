@@ -877,6 +877,40 @@ def list_resources(
     return results
 
 
+@router.get("/api/resources/departments", response_model=List[str], tags=["Resources"])
+def list_resource_departments(
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(get_current_user),
+):
+    """Distinct departments of active Active Directory resources (for the New Project department filter)."""
+    rows = (
+        db.query(ResourceDB.department)
+        .filter(ResourceDB.is_active == True, ResourceDB.ad_upn.isnot(None), ResourceDB.ad_upn != "")
+        .distinct()
+        .all()
+    )
+    return sorted(_clean_departments([dept for (dept,) in rows]), key=str.lower)
+
+
+def _clean_departments(departments: Optional[List[str]]) -> List[str]:
+    """Trims and de-duplicates (case-insensitive) a department filter list, keeping the first spelling."""
+    seen: Dict[str, str] = {}
+    for d in departments or []:
+        clean = (d or "").strip()
+        if clean:
+            seen.setdefault(clean.lower(), clean)
+    return list(seen.values())
+
+
+def _project_resource_departments(proj: "ProjectDB") -> List[str]:
+    """Reads the stored JSON department filter of a project; invalid or empty values mean no filter."""
+    try:
+        value = json.loads(proj.resource_departments) if proj.resource_departments else []
+    except (TypeError, ValueError):
+        return []
+    return _clean_departments(value if isinstance(value, list) else [])
+
+
 @router.post("/api/resources", response_model=ResourceModel, status_code=status.HTTP_201_CREATED, tags=["Resources"])
 def create_resource(
     resource: ResourceModel,
@@ -1349,6 +1383,7 @@ def create_project(
     if existing:
         raise HTTPException(status_code=400, detail=f"Project with ERP number '{project_in.erp_number}' already exists.")
 
+    departments = _clean_departments(project_in.resource_departments)
     new_project = ProjectDB(
         erp_number=project_in.erp_number,
         name=project_in.name,
@@ -1356,6 +1391,7 @@ def create_project(
         calendar_id=project_in.calendar_id,
         start_date=project_in.start_date,
         budget_cost=project_in.budget_cost or 0.0,
+        resource_departments=json.dumps(departments, ensure_ascii=False) if departments else None,
     )
     db.add(new_project)
     db.flush()
@@ -1621,7 +1657,8 @@ def export_project_template_by_id(
     _assert_project_access(proj, user)
 
     team_ids = [tm.resource_id for tm in proj.team_members]
-    if not team_ids:
+    resource_departments = _project_resource_departments(proj)
+    if not team_ids and not resource_departments:
         # Default to all active resources if none explicitly attached
         team_ids = [r.id for r in db.query(ResourceDB).filter(ResourceDB.is_active == True).all()]
 
@@ -1749,6 +1786,7 @@ def export_project_template_by_id(
         finish_date=latest_snap.finish_date if latest_snap else None,
         calendar_id=proj.calendar_id,
         selected_resource_ids=team_ids,
+        resource_departments=resource_departments,
         budget_cost=proj.budget_cost,
         budget_work_hours=proj.budget_work_hours,
         custom_fields=custom_fields_list,

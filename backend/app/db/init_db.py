@@ -101,6 +101,9 @@ def _ensure_schema_columns() -> None:
             with engine.begin() as conn:
                 if "budget_work_hours" not in proj_cols:
                     conn.execute(text("ALTER TABLE projects ADD budget_work_hours FLOAT"))
+                if "resource_departments" not in proj_cols:
+                    proj_txt_type = "NVARCHAR(MAX)" if engine.dialect.name == "mssql" else "TEXT"
+                    conn.execute(text(f"ALTER TABLE projects ADD resource_departments {proj_txt_type}"))
 
         if "project_tasks" in table_names:
             task_cols = {c["name"] for c in inspector.get_columns("project_tasks")}

@@ -352,10 +352,27 @@ def build_ms_project_xml(
             active_dict[t.calendar_uid] = calendars[t.calendar_uid]
 
     assigned_res_ids = {a.resource_uid for a in (template_req.assignments or []) if a.resource_uid}
-    exported_resources = sorted(
-        [r for r in resources.values() if r.is_active or r.id in assigned_res_ids],
-        key=lambda x: x.id,
-    )
+    dept_filter = {d.strip().lower() for d in (template_req.resource_departments or []) if d and d.strip()}
+    if dept_filter:
+        # Department filter applies to AD resources only; locally created resources (incl. resources added in
+        # MS Project Desktop and imported back), project team members and task-assigned resources are always kept
+        team_ids = set(template_req.selected_resource_ids or [])
+
+        def _in_scope(r: ResourceModel) -> bool:
+            if r.id in assigned_res_ids:
+                return True
+            if not r.is_active:
+                return False
+            if r.id in team_ids or not (r.ad_upn or "").strip():
+                return True
+            return (r.department or "").strip().lower() in dept_filter
+
+        exported_resources = sorted([r for r in resources.values() if _in_scope(r)], key=lambda x: x.id)
+    else:
+        exported_resources = sorted(
+            [r for r in resources.values() if r.is_active or r.id in assigned_res_ids],
+            key=lambda x: x.id,
+        )
     for res in exported_resources:
         if res.base_calendar_id in calendars:
             active_dict[res.base_calendar_id] = calendars[res.base_calendar_id]
