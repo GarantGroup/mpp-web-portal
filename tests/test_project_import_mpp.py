@@ -478,3 +478,39 @@ def test_import_mpp_upserts_existing_project_and_creates_new_project(client, db_
 
 
 
+
+
+def test_import_mpp_unexpected_db_error_returns_json_detail(client, db_session, monkeypatch):
+    """
+    A failure while persisting the schedule (e.g. an MSSQL-specific database error) must be rolled
+    back and returned as a JSON `detail` with the real cause instead of a plain-text 500, so the
+    Import / Update modal can show it.
+    """
+    import backend.app.api.routes as routes_module
+
+    pm = db_session.query(PortalUserDB).filter(PortalUserDB.role == "PM").first()
+    if not pm:
+        pm = PortalUserDB(email="pm_err_import@garant.lt", display_name="Err PM", role="PM", source="LOCAL", is_active=True)
+        db_session.add(pm)
+        db_session.commit()
+        db_session.refresh(pm)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("simulated database failure")
+
+    monkeypatch.setattr(routes_module, "sync_project_schedule_data", _boom)
+
+    test_erp = "26-ERR01"
+    xml_bytes = _build_test_mspdi_xml(top_task_name="Import Error Surfacing Project", erp=test_erp)
+    resp = client.post(
+        "/api/projects/import-mpp",
+        data={"owner": pm.display_name, "erp_number": test_erp},
+        files={"file": ("error_schedule.xml", xml_bytes, "application/xml")},
+    )
+    assert resp.status_code == 500
+    detail = resp.json()["detail"]
+    assert "RuntimeError" in detail and "simulated database failure" in detail
+
+    # Transaction rolled back: no half-created project left behind
+    db_session.expire_all()
+    assert db_session.query(ProjectDB).filter(ProjectDB.erp_number == test_erp).first() is None

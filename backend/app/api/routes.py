@@ -2447,6 +2447,33 @@ async def import_project_from_mpp(
     user: CurrentUser = Depends(require_roles(["PM", "Admin"])),
 ):
     """
+    Import / Update a project from an MPP or MSPDI XML file. Unexpected failures (e.g. database
+    errors while persisting the schedule) are rolled back, logged with a traceback and returned
+    as a JSON `detail` instead of a plain-text 500, so the UI can show the actual cause.
+    """
+    try:
+        return await _import_project_from_mpp_impl(file, owner, erp_number, calendar_id, db, user)
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        import logging
+        logging.getLogger(__name__).exception("MPP import of '%s' failed", file.filename)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to import project schedule: {type(e).__name__}: {str(e)[:500]}",
+        )
+
+
+async def _import_project_from_mpp_impl(
+    file: UploadFile,
+    owner: Optional[str],
+    erp_number: Optional[str],
+    calendar_id: Optional[int],
+    db: Session,
+    user: CurrentUser,
+):
+    """
     Unified Import / Update from MPP or MSPDI XML file:
     - If the schedule matches an existing project (by technical GUID, ERP code, or project name),
       updates the existing project's schedule metrics, snapshot, budget, and team resources.

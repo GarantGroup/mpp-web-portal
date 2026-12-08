@@ -94,7 +94,7 @@ def sample_data():
         id=404,
         guid="00000000-0000-0000-0000-000000000404",
         name="Travel Expenses",
-        resource_type=ResourceTypeEnum.COST,  # Must map to Type 2
+        resource_type=ResourceTypeEnum.COST,  # Must map to Type 0 + IsCostResource 1
         resource_kind=ResourceKindEnum.NAMED,
         is_generic=False,
         is_active=True,
@@ -204,10 +204,10 @@ def test_budget_resource_and_assignment_on_task_0(sample_data):
     root = ET.fromstring(xml_str)
     ns = {"p": "http://schemas.microsoft.com/project"}
 
-    # Budget Resource must be Type 2 (Cost) and have IsBudget=1
+    # Budget Resource must be a Cost resource (Type=0 + IsCostResource=1, as MS Project expects) with IsBudget=1
     budget_res = root.find("p:Resources/p:Resource[p:UID='9999']", ns)
     assert budget_res is not None
-    assert budget_res.find("p:Type", ns).text == "2"
+    assert budget_res.find("p:Type", ns).text == "0"
     assert budget_res.find("p:IsBudget", ns).text == "1"
     assert budget_res.find("p:IsCostResource", ns).text == "1"
 
@@ -284,10 +284,11 @@ def test_resource_types_and_generic_flags(sample_data):
     assert generic.find("p:Type", ns).text == "1"
     assert generic.find("p:IsGeneric", ns).text == "1"
 
-    # Cost resource (UID 404): Must be Type 2, NOT Type 0
+    # Cost resource (UID 404): MS Project opens Type=2 as Work, so Cost is Type=0 + IsCostResource=1
     cost_res = root.find("p:Resources/p:Resource[p:UID='404']", ns)
     assert cost_res is not None
-    assert cost_res.find("p:Type", ns).text == "2"
+    assert cost_res.find("p:Type", ns).text == "0"
+    assert cost_res.find("p:IsCostResource", ns).text == "1"
 
     # Inactive resource (UID 303) must NOT appear in new template (soft-delete rule)
     inactive = root.find("p:Resources/p:Resource[p:UID='303']", ns)
@@ -411,3 +412,30 @@ def test_holiday_service_multi_country():
     no_holidays = fetch_country_holidays("NO", [2026])
     assert len(no_holidays) > 0
     assert any("17" in str(h["from_date"]) for h in no_holidays)
+
+
+def test_cost_resources_round_trip_as_cost_type_through_mpxj(sample_data, tmp_path):
+    """
+    The 'Project Budget' resource (UID 9999) and portal Cost resources must be read back as COST
+    resources by MPXJ (same interpretation as MS Project), not as Work resources.
+    """
+    from backend.app.services.mpxj_parser import _init_mpxj
+
+    if not _init_mpxj():
+        pytest.skip("JVM not available for MPXJ")
+    import jpype
+
+    xml_path = tmp_path / "cost_round_trip.xml"
+    xml_path.write_text(
+        build_ms_project_xml(sample_data["req"], sample_data["calendars"], sample_data["resources"]),
+        encoding="utf-8",
+    )
+    project = jpype.JClass("org.mpxj.reader.UniversalProjectReader")().read(str(xml_path))
+    types = {}
+    for i in range(project.getResources().size()):
+        r = project.getResources().get(i)
+        if r.getUniqueID() is not None:
+            types[int(str(r.getUniqueID()))] = str(r.getType())
+    assert types[9999] == "COST"
+    assert types[404] == "COST"
+    assert types[101] == "WORK"

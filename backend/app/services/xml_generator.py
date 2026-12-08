@@ -7,7 +7,7 @@ Addresses all architectural constraints:
 - Rate Tables A-E with chronological ordering and dated periods
 - Valid Base Calendar with WeekDays working hours
 - Calendar exceptions nested inside <TimePeriod>
-- Dedicated Budget Resource (<Type>2</Type>, <IsBudget>1</IsBudget>) assigned to Task 0 via <BudgetCost>
+- Dedicated Budget Resource (Cost: <Type>0</Type> + <IsCostResource>1</IsCostResource>, <IsBudget>1</IsBudget>) assigned to Task 0 via <BudgetCost>
 - Proper ExtendedAttribute FieldIDs for Task, Resource, and Project entities
 - Correct canonical top-level XML element sequence
 """
@@ -606,8 +606,11 @@ def build_ms_project_xml(
         
         # Resource Type: 0=Material, 1=Work, 2=Cost
         res_type_num = RESOURCE_TYPE_MAP.get(res.resource_type, 1)
-        ET.SubElement(res_el, "Type").text = str(res_type_num)
+        # MS Project expects Cost resources as Type=0 + IsCostResource=1 (Type=2 is opened as Work)
+        ET.SubElement(res_el, "Type").text = "0" if res_type_num == 2 else str(res_type_num)
         ET.SubElement(res_el, "IsNull").text = "0"
+        if res_type_num == 2:
+            ET.SubElement(res_el, "IsCostResource").text = "1"
 
         if res.email:
             ET.SubElement(res_el, "EmailAddress").text = res.email
@@ -675,7 +678,8 @@ def build_ms_project_xml(
         ET.SubElement(b_res, "UID").text = str(budget_resource_uid)
         ET.SubElement(b_res, "ID").text = str(next_row_id)
         ET.SubElement(b_res, "Name").text = "Project Budget"
-        ET.SubElement(b_res, "Type").text = "2"  # Cost resource
+        # Cost resource: MS Project reads Type=0 + IsCostResource=1 (Type=2 is opened as a Work resource)
+        ET.SubElement(b_res, "Type").text = "0"
         ET.SubElement(b_res, "IsNull").text = "0"
         ET.SubElement(b_res, "AccrueAt").text = "3"
         ET.SubElement(b_res, "IsCostResource").text = "1"
