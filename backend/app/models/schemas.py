@@ -195,6 +195,10 @@ class ProjectTemplateRequest(BaseModel):
     finish_date: Optional[date] = None
     calendar_id: int = 1
     selected_resource_ids: List[int] = Field(default_factory=list)
+    resource_departments: List[str] = Field(
+        default_factory=list,
+        description="AD departments to export; empty = all active resources (local, team and assigned resources are always kept)",
+    )
     budget_cost: Optional[float] = Field(default=None, description="Project budget set by Finance Manager")
     budget_work_hours: Optional[float] = Field(default=None, description="Task 0 Budget Work in hours (Work-type budget resource)")
     custom_fields: List[CustomFieldDefinition] = Field(default_factory=list)
@@ -211,6 +215,7 @@ class ProjectCreate(BaseModel):
     start_date: date = Field(default_factory=date.today)
     budget_cost: Optional[float] = Field(default=0.0)
     team_resource_ids: List[int] = Field(default_factory=list)
+    resource_departments: List[str] = Field(default_factory=list, description="AD departments filtering exported resources; empty = all")
 
 
 class ProjectBudgetUpdate(BaseModel):
