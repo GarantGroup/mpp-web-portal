@@ -142,6 +142,9 @@ def _extract_resources(root: ET.Element, cost_scale: float) -> List[Dict[str, An
         if uid is None or uid == 0 or not name:
             continue
         type_code = _int(_text(r, "Type"), 1)
+        if _text(r, "IsCostResource") == "1":
+            # MS Project / MPXJ mark Cost resources as Type=0 + IsCostResource=1
+            type_code = 2
         is_budget = _text(r, "IsBudget") == "1" or "budget" in name.lower()
         rates: List[Dict[str, Any]] = []
         for rate in _children(_child(r, "Rates"), "Rate"):

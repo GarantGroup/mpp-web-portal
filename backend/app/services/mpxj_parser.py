@@ -261,7 +261,7 @@ def parse_project_xml(file_bytes: bytes) -> Dict[str, Any]:
         if not uid_str or uid_str == "0" or not name_str:
             continue
         is_generic = find_text(r, f"{prefix}IsGeneric") == "1"
-        is_cost = find_text(r, f"{prefix}Type") == "2"
+        is_cost = find_text(r, f"{prefix}Type") == "2" or find_text(r, f"{prefix}IsCostResource") == "1"
         is_budget = find_text(r, f"{prefix}IsBudget") == "1"
         if is_budget or "budget" in name_str.lower():
             budget_resource_uids.add(uid_str)
