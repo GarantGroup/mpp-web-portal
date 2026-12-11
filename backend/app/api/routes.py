@@ -156,6 +156,10 @@ class ResourceCalendarUpdateRequest(BaseModel):
     base_calendar_id: int
 
 
+class ResourceTypeUpdateRequest(BaseModel):
+    resource_type: ResourceTypeEnum
+
+
 # --- System Endpoints ---
 
 @router.get("/health", tags=["System"])
@@ -962,6 +966,52 @@ def update_resource_calendar(
     res.base_calendar_id = payload.base_calendar_id
     db.commit()
     db.refresh(res)
+
+    return ResourceModel(
+        id=res.id,
+        guid=res.guid,
+        ad_upn=res.ad_upn,
+        name=res.name,
+        email=res.email,
+        department=res.department,
+        resource_type=res.resource_type,
+        resource_kind=res.resource_kind,
+        is_generic=res.is_generic,
+        is_active=res.is_active,
+        base_calendar_id=res.base_calendar_id,
+        rates=[],
+        custom_field_values={},
+    )
+
+
+@router.put("/api/resources/{resource_id}/type", response_model=ResourceModel, tags=["Resources"])
+@router.patch("/api/resources/{resource_id}/type", response_model=ResourceModel, tags=["Resources"])
+def update_resource_type(
+    resource_id: int,
+    payload: ResourceTypeUpdateRequest,
+    db: Session = Depends(get_db),
+    user: CurrentUser = Depends(require_roles(["Admin"])),
+):
+    """Sets the MS Project resource type (Work / Material / Cost) of a resource. Admin only."""
+    res = db.query(ResourceDB).filter(ResourceDB.id == resource_id).first()
+    if not res:
+        raise HTTPException(status_code=404, detail="Resource not found")
+
+    old_type = res.resource_type
+    if old_type != payload.resource_type:
+        res.resource_type = payload.resource_type
+        db.add(
+            AuditLogDB(
+                entity_type="RESOURCE",
+                entity_id=str(resource_id),
+                action="UPDATE_TYPE",
+                changed_by=user.email,
+                details=f"Resource '{res.name}' type changed from "
+                f"{getattr(old_type, 'value', old_type)} to {payload.resource_type.value} by {user.email}",
+            )
+        )
+        db.commit()
+        db.refresh(res)
 
     return ResourceModel(
         id=res.id,

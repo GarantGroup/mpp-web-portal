@@ -363,6 +363,7 @@
                 <th>ID</th>
                 <th>Resource Name</th>
                 <th>Kind</th>
+                <th>Type</th>
                 <th>Department</th>
                 <th>Email</th>
                 <th>Base Calendar</th>
@@ -2574,11 +2575,19 @@ All its stages, tasks, assignments and snapshots will be removed. This cannot be
           `<option value="${c.id}" ${c.id === (r.base_calendar_id || 1) ? "selected" : ""}>${escapeHtml(c.name)}</option>`
         ).join("");
 
+        const resType = r.resource_type || "Work";
+        const typeCell = isCurrentUserAdmin()
+          ? `<select onchange="updateResourceType(${r.id}, this.value, '${resType}')" style="padding:0.25rem 0.4rem; font-size:0.8rem; border:1px solid #d2d0ce; border-radius:4px;">
+              ${["Work", "Material", "Cost"].map(t => `<option value="${t}" ${t === resType ? "selected" : ""}>${t}</option>`).join("")}
+            </select>`
+          : `<span class="badge badge-named">${escapeHtml(resType)}</span>`;
+
         const tr = document.createElement("tr");
         tr.innerHTML = `
           <td>${r.id}</td>
           <td><strong>${escapeHtml(r.name)}</strong></td>
           <td>${r.is_generic ? '<span class="badge badge-generic">Generic</span>' : '<span class="badge badge-named">Named</span>'}</td>
+          <td>${typeCell}</td>
           <td>${escapeHtml(r.department || '--')}</td>
           <td>${escapeHtml(r.email || '--')}</td>
           <td>
@@ -2681,6 +2690,28 @@ All its stages, tasks, assignments and snapshots will be removed. This cannot be
       } catch (e) {
         console.error("Update resource calendar error:", e);
       }
+    }
+
+    async function updateResourceType(resId, newType, oldType) {
+      if (oldType === "Work" && newType !== "Work" &&
+          !confirm(`Change resource type to ${newType}? MS Project does not apply hourly work rates to ${newType} resources in the export (stored rates are kept).`)) {
+        loadResources();
+        return;
+      }
+      try {
+        const resp = await fetch(`/api/resources/${resId}/type`, {
+          method: "PUT",
+          headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({ resource_type: newType })
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({ detail: "Failed to update resource type" }));
+          alert("Error: " + (typeof err.detail === "string" ? err.detail : "Cannot update resource type"));
+        }
+      } catch (e) {
+        console.error("Update resource type error:", e);
+      }
+      loadResources();
     }
 
     async function softDeleteResource(resId) {
